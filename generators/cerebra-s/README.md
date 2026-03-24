@@ -13,6 +13,8 @@
 - The script expands recursive Verilog `` `include `` directives and renames top module `blackbox` -> `CerebraSBlackBox`.
 
 ## Change Log
+- 2026-03-25: Removed the temporary simulation/runtime debug logging from the CerebraS bring-up path (`tests/cerebras-iris.c` and the simulation-only `$display` hooks previously added in the accelerator RTL), and regenerated the flattened `src/main/resources/vsrc/CerebraS.v`.
+- 2026-03-25: Replaced the zero-read simulation fallback in `src/main/resources/vsrc/CerebraSSimStubs.v` with a behavioral single-port SRAM model, after tracing zero-weight inference failures to the dummy `sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top` implementation used in Verilator when `` `define WEIGHT_RES `` is present.
 - 2026-03-24: Added Python flattening flow (`scripts/flatten_rtl.py`) and wired it into `CerebraS.scala` with `HasBlackBoxPath` + `addPath`.
 - 2026-03-24: Changed flattened output filename from `CerebraSBlackBox.v` to `CerebraS.v`.
 - 2026-03-24: Removed source-path header line from generated `CerebraS.v` banner.
@@ -20,6 +22,23 @@
 - 2026-03-24: Fixed syntax issue by moving FPU tie-off `assign` statements out of `accelerator_controller #(...)` parameter block.
 - 2026-03-24: Kept `` `define WEIGHT_RES `` in `rtl/blackbox/blackbox.v` for power-analysis flows and added a simulation-only fallback (`src/main/resources/vsrc/CerebraSSimStubs.v`) that is conditionally added by `CerebraS.scala` when `WEIGHT_RES` is detected in flattened RTL.
 - 2026-03-24: Removed `#(T_HOLD)` and `#(DELAY)` timing controls in `rtl/weight_resolver/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h.v` to avoid Verilator `NEEDTIMINGOPT` parser errors.
+- 2026-03-24: Reworked the RoCC handshake in `rtl/blackbox/blackbox.v` so commands are accepted only when idle, command fields are latched on accept, responses are registered and held until `rocc_resp_ready`, and `rocc_busy` stays asserted while a command or response is in flight.
+- 2026-03-24: Cleaned `rtl/accelerator_controller/accelerator_controller.v` to remove latch-prone combinational updates for `ready` and `init_packet_done_reg`, keeping completion signaling synchronous behind the blackbox wrapper.
+- 2026-03-24: Tightened `rtl/accelerator_controller/accelerator_controller.v` so only zero-flit spike poll commands may retire a timestep (`TIMESTEP_CHECK` / `RST_POTENTIAL`), preventing stale `spike_done=1` from advancing the accelerator immediately after an end-of-timestep input packet is injected.
+- 2026-03-24: Fixed gated-clock reset propagation in `rtl/neuron_cluster/cluster_controller/cluster_controller.v` and `rtl/neuron_cluster/neuron_layer/neuron_layer.v` so the cluster pipeline and per-neuron state are synchronously reset before inference, and so newly enabled neurons begin in the done state until the first real timestep.
+- 2026-03-24: Updated the standalone RTL benches (`rtl/blackbox/blackbox_tb.v` and `rtl/accelerator_controller/accelerator_controller_tb.v`) to drive the repaired RoCC/controller handshake explicitly.
+- 2026-03-24: Added simulation-only `cerebras-debug:` poll logging in `rtl/blackbox/blackbox.v` to dump the `accelerator_done` reduction inputs when zero-flit spike polls keep returning `done=0`.
+- 2026-03-24: Extended the simulation-only `cerebras-debug:` poll logging in `rtl/blackbox/blackbox.v` with per-cluster triplets for cluster group 0 (`incoming_forwarder_done/outgoing_enc_done/spikes_done`) so stuck `all_clusters_done` cases can be localized to a specific cluster sub-block.
+- 2026-03-24: Added simulation-only output-path logging in `rtl/neuron_cluster/outgoing_enc/outgoing_enc.v` and `rtl/neuron_accelerator/neuron_accelerator.v` to trace vote-packet creation (`outgoing-enc`), group-level forwarding (`group-out`), and final writes into the accelerator main output FIFO (`main-out`).
+- 2026-03-24: Added simulation-only input/weight-path logging in `rtl/neuron_cluster/incoming_forwarder/incoming_forwarder.v` and `rtl/neuron_cluster/neuron_cluster.v` to trace source-packet row matches (`incoming-forwarder`) and cluster weight loads (`neuron-cluster load-weight`) during inference.
+- 2026-03-24: Added simulation-only `weight-resolver` logging in `rtl/weight_resolver/weight_resolver.v` to trace SRAM write requests, write-fire cycles, read requests, and returned weight data while debugging zero-weight inference behavior.
+
+## RoCC Handshake Notes
+- `rocc_cmd_ready` now means command acceptance, not command completion.
+- The blackbox latches `funct`, `rd`, `rs1`, `rs2`, and `xd` on `rocc_cmd_valid && rocc_cmd_ready`.
+- `accelerator_controller.ready` is treated as an internal transaction-done pulse inside `blackbox.v`.
+- `rocc_resp_valid` is now independent from `rocc_cmd_valid` and remains asserted until `rocc_resp_ready`.
+- `rocc_busy` is asserted whenever the wrapper is processing a latched command or waiting to retire a response.
 
 TODO:
 %Warning-REDEFMACRO: Redefining existing define: 'VERILATOR', with different value: ''

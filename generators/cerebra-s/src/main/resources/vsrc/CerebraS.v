@@ -464,8 +464,9 @@ module neuron_layer #(
     genvar i;
     generate
         for (i = 0; i < neuron_bank_size; i = i + 1) begin : neuron_clock_gen
-            // Generate clock signals for each neuron
-            assign neuron_clock[i] = chip_mode ? clk : enable_neuron[i] & clk; // Use enable signals in chip mode
+            // Keep per-neuron clocks alive during reset so synchronous-reset
+            // neuron state is initialized before inference begins.
+            assign neuron_clock[i] = clk & (rst | chip_mode | enable_neuron[i]);
         end
     endgenerate
 
@@ -510,6 +511,8 @@ module neuron_layer #(
         if (rst) begin
             // Reset all registers
             prev_neuron_done <= 0;
+            prev_spikes <= 0;
+            prev_time_step <= 0;
             spikes_out <= 0;
             for (j = 0; j < neuron_bank_size; j = j + 1) begin
                 neuron_done_reg[j] <= 1;
@@ -518,6 +521,7 @@ module neuron_layer #(
         end 
         else if (chip_mode && load_data) begin
             enable_neuron[neuron_id[$clog2(neuron_bank_size)-1:0]] <= 1; // Enable specific neuron in chip mode
+            neuron_done_reg[neuron_id[$clog2(neuron_bank_size)-1:0]] <= 1; // Newly enabled neurons start in done state until the next timestep
         end
         // New time step initialization
         else if (time_step && !prev_time_step) begin
@@ -542,7 +546,6 @@ module neuron_layer #(
     end
     
 endmodule
-
 module incoming_forwarder #(
     parameter incoming_weight_table_rows = 32,    // Number of rows in incoming weight table
     parameter max_weight_table_rows = 32, // Maximum number of rows in the weight table
@@ -643,7 +646,8 @@ module incoming_forwarder #(
         end
     end
 
-endmodule// opcodes
+endmodule
+// opcodes
 `define OPCODE_LOAD_NI 8'h01
 `define OPCODE_LOAD_IF_BASE 8'h02
 `define OPCODE_LOAD_IF_ADDR 8'h03
@@ -682,7 +686,9 @@ module cluster_controller
     reg [7:0] buffer_index;   
     reg cluster_en;
 
-    assign internal_clk = chip_mode ? clk : clk & cluster_en;
+    // Keep the cluster clock running during reset so synchronous-reset
+    // submodules below this controller actually see reset edges.
+    assign internal_clk = clk & (rst | chip_mode | cluster_en);
 
     always @(posedge clk) begin
         if(rst) begin
@@ -1797,11 +1803,11 @@ module neuron_cluster #(
         .outgoing_enc_done(outgoing_enc_done)
     );
 
-
     assign layer_load_data = chip_mode ? neuron_load_data : load_weight_in;
 
     assign cluster_done = incoming_forwarder_done & outgoing_enc_done & spikes_done;
-endmodule`ifdef SPIKE_FORWARDER
+endmodule
+`ifdef SPIKE_FORWARDER
 `else
 `endif
 
@@ -3071,7 +3077,8 @@ module weight_resolver #(
             load_weight_mem <= 0;
         end
     end
-endmodule`ifdef NEURON_ACCELERATOR
+endmodule
+`ifdef NEURON_ACCELERATOR
 `else    
     `define NEURON_INCLUDE
     `define NEURON_CLUSTER
@@ -3292,6 +3299,7 @@ module neuron_accelerator #(
     genvar i, j;
     generate
         for (i = 0; i < cluster_group_count; i = i + 1) begin : gen_spike_forwarder_4
+            localparam integer group_id = i;
             wire [3:0] forwarder_4_fifo_rd_en_out;
             wire [3:0] forwarder_4_fifo_wr_en_in;
             wire [4*packet_width-1:0] forwarder_4_fifo_in_data_in;
@@ -3649,9 +3657,9 @@ module accelerator_controller #(
     end
 
     always @(*) begin
-
-        if (init_receive_done && init_packet_done_reg == 0)
-            init_packet_done_reg = 1'b1;
+        next_state = state;
+        next_sub_state = sub_state;
+        ready = 1'b0;
 
         if (rst) begin
             next_state = IDLE;
@@ -3666,8 +3674,6 @@ module accelerator_controller #(
                     end
 
                     next_sub_state = MESSAGE_INIT_TX_SEND;
-                    ready = 1'b0; 
-                    init_packet_done_reg = 1'b0; 
                 end
 
                 DECODE: begin
@@ -3771,7 +3777,10 @@ module accelerator_controller #(
                 MESSAGE_SPIKE_TX_RX: begin
                     if (spike_input_packet_done) begin
                         if (end_of_spikes) begin 
-                            if (spike_done) begin 
+                            // Only zero-flit poll commands are allowed to retire a timestep.
+                            // Real spike input packets can observe a stale spike_done=1
+                            // before the just-injected packet has propagated into the network.
+                            if ((valid_flit_count == 0) && spike_done) begin 
                                 if (wait_for_data == 1'b0) begin  
                                     if (end_of_input) begin 
                                         next_state = RST_POTENTIAL; 
@@ -3833,9 +3842,16 @@ module accelerator_controller #(
             state <= IDLE;
             sub_state <= MESSAGE_INIT_TX_SEND;
             network_mode <= 1'b0; // Default to Spike NoC mode
+            init_packet_done_reg <= 1'b0;
         end else begin
             state <= next_state;
             sub_state <= next_sub_state;
+
+            if (next_state == IDLE) begin
+                init_packet_done_reg <= 1'b0;
+            end else if (init_receive_done) begin
+                init_packet_done_reg <= 1'b1;
+            end
         
             case (next_state)
                 IDLE: begin
@@ -4111,6 +4127,7 @@ module accelerator_controller #(
         end
     end
 endmodule
+
 module CerebraSBlackBox #(
 //     parameter DATA_WIDTH = 64
     // Params defined by RoCC interface 
@@ -4323,16 +4340,37 @@ module CerebraSBlackBox #(
     wire rst_potential;
     wire spike_done; 
     wire init_receive_done;
+    wire controller_done;
+    wire [xLen-1:0] controller_data_out;
+
+    localparam CEREBRAS_FUNCT = 7'b0000001;
+    localparam [xLen-1:0] CEREBRAS_POLL_HI = 64'h2000000000000000;
+    localparam [xLen-1:0] CEREBRAS_POLL_LO = 64'h0000000000000001;
+    localparam ROCC_STATE_IDLE = 2'b00;
+    localparam ROCC_STATE_RUN = 2'b01;
+    localparam ROCC_STATE_RESP = 2'b10;
+
+    reg [1:0] rocc_state;
+    reg controller_fire_reg;
+    reg [6:0] rocc_cmd_funct_reg;
+    reg [4:0] rocc_resp_rd_reg;
+    reg rocc_resp_needs_data_reg;
+    reg [xLen-1:0] rocc_cmd_rs1_reg;
+    reg [xLen-1:0] rocc_cmd_rs2_reg;
+    reg [xLen-1:0] rocc_resp_data_reg;
+
+    wire rocc_cmd_fire = rocc_cmd_valid & rocc_cmd_ready;
 
     //Deassert unused signals
     assign rocc_mem_req_valid = 1'b0;
     assign rocc_mem_s1_kill = 1'b0;
     assign rocc_mem_s2_kill = 1'b0;
-    assign rocc_busy = 1'b0;
+    assign rocc_busy = (rocc_state != ROCC_STATE_IDLE);
     assign rocc_interrupt = 1'b0;
-    // Tie off unused RoCC outputs for deterministic behavior.
-    assign rocc_resp_valid = rocc_cmd_valid & rocc_cmd_bits_inst_xd;
-    assign rocc_resp_bits_rd = rocc_cmd_bits_inst_rd;
+    assign rocc_cmd_ready = (rocc_state == ROCC_STATE_IDLE);
+    assign rocc_resp_valid = (rocc_state == ROCC_STATE_RESP) & rocc_resp_needs_data_reg;
+    assign rocc_resp_bits_rd = rocc_resp_rd_reg;
+    assign rocc_resp_bits_data = rocc_resp_data_reg;
 
     assign rocc_fpu_req_valid = 1'b0;
     assign rocc_mem_req_bits_addr = {coreMaxAddrBits{1'b0}};
@@ -4382,20 +4420,72 @@ module CerebraSBlackBox #(
     // Send data in response to same reg in command
     // assign rocc_resp_bits_rd = rocc_cmd_bits_inst_rd_d;
 
+    always @(posedge clock or posedge reset) begin
+        if (reset) begin
+            rocc_state <= ROCC_STATE_IDLE;
+            controller_fire_reg <= 1'b0;
+            rocc_cmd_funct_reg <= 7'b0;
+            rocc_resp_rd_reg <= 5'b0;
+            rocc_resp_needs_data_reg <= 1'b0;
+            rocc_cmd_rs1_reg <= {xLen{1'b0}};
+            rocc_cmd_rs2_reg <= {xLen{1'b0}};
+            rocc_resp_data_reg <= {xLen{1'b0}};
+        end else begin
+            controller_fire_reg <= 1'b0;
+
+            case (rocc_state)
+                ROCC_STATE_IDLE: begin
+                    if (rocc_cmd_fire) begin
+                        rocc_cmd_funct_reg <= rocc_cmd_bits_inst_funct;
+                        rocc_resp_rd_reg <= rocc_cmd_bits_inst_rd;
+                        rocc_resp_needs_data_reg <= rocc_cmd_bits_inst_xd;
+                        rocc_cmd_rs1_reg <= rocc_cmd_bits_rs1;
+                        rocc_cmd_rs2_reg <= rocc_cmd_bits_rs2;
+
+                        if (rocc_cmd_bits_inst_funct == CEREBRAS_FUNCT) begin
+                            controller_fire_reg <= 1'b1;
+                            rocc_state <= ROCC_STATE_RUN;
+                        end else begin
+                            rocc_resp_data_reg <= {xLen{1'b0}};
+                            rocc_state <= rocc_cmd_bits_inst_xd ? ROCC_STATE_RESP : ROCC_STATE_IDLE;
+                        end
+                    end
+                end
+
+                ROCC_STATE_RUN: begin
+                    if (controller_done) begin
+                        rocc_resp_data_reg <= controller_data_out;
+                        rocc_state <= rocc_resp_needs_data_reg ? ROCC_STATE_RESP : ROCC_STATE_IDLE;
+                    end
+                end
+
+                ROCC_STATE_RESP: begin
+                    if (rocc_resp_ready) begin
+                        rocc_state <= ROCC_STATE_IDLE;
+                    end
+                end
+
+                default: begin
+                    rocc_state <= ROCC_STATE_IDLE;
+                end
+            endcase
+        end
+    end
+
     accelerator_controller #(
         .DATA_WIDTH(xLen),
         .FLIT_SIZE(FLIT_SIZE),
         .SPIKE_SIZE(PACKET_WIDTH),
-        .FUNCT(7'b0000001)
+        .FUNCT(CEREBRAS_FUNCT)
     ) accc (
         .clk(clock),
         .rst(reset),
-        .fire(rocc_cmd_valid),
-        .ready(rocc_cmd_ready),
-        .funct(rocc_cmd_bits_inst_funct),
-        .data1(rocc_cmd_bits_rs1),
-        .data2(rocc_cmd_bits_rs2),
-        .data_out(rocc_resp_bits_data),
+        .fire(controller_fire_reg),
+        .ready(controller_done),
+        .funct(rocc_cmd_funct_reg),
+        .data1(rocc_cmd_rs1_reg),
+        .data2(rocc_cmd_rs2_reg),
+        .data_out(controller_data_out),
         .main_fifo_din_in(main_fifo_din_in),
         .main_fifo_wr_en_in(main_fifo_wr_en_in),
         .main_fifo_full_in(main_fifo_full_in),

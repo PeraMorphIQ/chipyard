@@ -27,11 +27,21 @@ import subprocess
 import re
 import sys
 
-which_proc = subprocess.Popen(["which", "numactl"], stdout=subprocess.PIPE)
+which_proc = subprocess.Popen(
+    ["which", "numactl"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
 out, err = which_proc.communicate()
 
-if out != "":
-    numactl_proc = subprocess.Popen(["numactl", "-H"], stdout=subprocess.PIPE)
+if out.strip() != "":
+    numactl_proc = subprocess.Popen(
+        ["numactl", "-H"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
     out, err = numactl_proc.communicate()
 
     lines = out.split("\n")
@@ -41,13 +51,13 @@ if out != "":
     line_idx += 1
     node_match = re.match(r"^ *available: +(\d+) nodes", head_line)
     if node_match:
-        avail_nodes = node_match.group(1)
+        avail_nodes = int(node_match.group(1))
         best_node_id = ""
         best_cpus = ""
         best_free_size = 0
 
         # loop through available nodes, selecting the node with the most free mem
-        for i in avail_nodes:
+        for i in range(avail_nodes):
             cpu_line      = lines[line_idx]
             # mem. size unused. skip and use mem. free
             mem_free_line = lines[line_idx + 2]
@@ -58,7 +68,7 @@ if out != "":
                 node_id = cpu_match.group(1)
                 cpus = cpu_match.group(2).replace(" ", ",")
 
-                mem_free_match = re.match(r"^ *node " + node_id + " free: (\d+) \S+$", mem_free_line)
+                mem_free_match = re.match(r"^ *node " + node_id + r" free: (\d+) \S+$", mem_free_line)
                 if mem_free_match:
                     free_size = mem_free_match.group(1)
                     if int(free_size) > int(best_free_size):
