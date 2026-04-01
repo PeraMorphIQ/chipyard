@@ -90,6 +90,25 @@ add_executable(symmetric symmetric.c)
 add_executable(ctc-test ctc-test.c)
 add_executable(multi-ctc-test multi-ctc-test.c)
 
+set(TINYSNN_SOURCES
+    tinysnn/tinysnn.c
+    tinysnn/tinysnn_cerebras.c
+)
+
+function(add_tinysnn_target target_name source_file use_accelerator)
+    add_executable(${target_name} ${source_file} ${TINYSNN_SOURCES})
+    target_include_directories(${target_name} PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/tinysnn)
+    if (${use_accelerator})
+        target_compile_definitions(${target_name} PRIVATE TINYSNN_HAS_CEREBRAS=1)
+    endif()
+endfunction()
+
+add_tinysnn_target(tinysnn-iris tinysnn-iris.c TRUE)
+add_tinysnn_target(tinysnn-iris-flash tinysnn-iris-flash.c TRUE)
+add_tinysnn_target(tinysnn-mnist tinysnn-mnist.c TRUE)
+add_tinysnn_target(tinysnn-mnist-flash tinysnn-mnist-flash.c TRUE)
+add_tinysnn_target(tinysnn-xor-bias tinysnn-xor-bias.c FALSE)
+
 #################################
 # Disassembly
 #################################
@@ -131,17 +150,28 @@ add_dump_target(mt-hello)
 add_dump_target(symmetric)
 add_dump_target(ctc-test)
 add_dump_target(multi-ctc-test)
+add_dump_target(tinysnn-iris)
+add_dump_target(tinysnn-iris-flash)
+add_dump_target(tinysnn-mnist)
+add_dump_target(tinysnn-mnist-flash)
+add_dump_target(tinysnn-xor-bias)
 
 
 # Add custom command to generate spiflash.img from spiflash.py
 add_custom_command(
-    OUTPUT ${CMAKE_BINARY_DIR}/spiflash.img
+    OUTPUT ${CMAKE_SOURCE_DIR}/spiflash.img
     COMMAND python3 ${CMAKE_SOURCE_DIR}/spiflash.py --outfile ${CMAKE_SOURCE_DIR}/spiflash.img
-    DEPENDS ${CMAKE_SOURCE_DIR}/spiflash.py
+    DEPENDS
+        ${CMAKE_SOURCE_DIR}/spiflash.py
+        ${CMAKE_SOURCE_DIR}/tinysnn/examples/iris/data/iris.csv
+        ${CMAKE_SOURCE_DIR}/tinysnn/examples/mnist/data/mnist_test.csv
     COMMENT "Generating spiflash.img"
 )
 
 # Add a target for spiflash.img
 add_custom_target(spiflash_img ALL
-    DEPENDS ${CMAKE_BINARY_DIR}/spiflash.img
+    DEPENDS ${CMAKE_SOURCE_DIR}/spiflash.img
 )
+
+add_dependencies(tinysnn-iris-flash spiflash_img)
+add_dependencies(tinysnn-mnist-flash spiflash_img)

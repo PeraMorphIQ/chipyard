@@ -1,670 +1,143 @@
 # cerebra-s
 
-## Overview
-- This generator integrates the CerebraS neuromorphic accelerator as a RoCC blackbox in Chipyard.
-- Scala wrapper: `src/main/scala/CerebraS.scala`
-- Config fragment: `src/main/scala/WithCerebraS.scala`
-- Flatten script: `scripts/flatten_rtl.py`
-- Flattened output consumed by Scala: `src/main/resources/vsrc/CerebraS.v`
-- RTL top for flattening: `src/main/resources/vsrc/Neuromorphic-Accelerator/rtl/blackbox/blackbox.v`
+`cerebra-s` integrates the CerebraS neuromorphic accelerator into Chipyard as a RoCC blackbox and includes the TinySNN runtime path used by the Iris and MNIST examples.
 
-## Build Notes
-- `CerebraS.scala` runs `scripts/flatten_rtl.py` during blackbox elaboration.
-- The script expands recursive Verilog `` `include `` directives and renames top module `blackbox` -> `CerebraSBlackBox`.
+## Chipyard Setup
 
-## Change Log
-- 2026-03-25: Removed the temporary simulation/runtime debug logging from the CerebraS bring-up path (`tests/cerebras-iris.c` and the simulation-only `$display` hooks previously added in the accelerator RTL), and regenerated the flattened `src/main/resources/vsrc/CerebraS.v`.
-- 2026-03-25: Replaced the zero-read simulation fallback in `src/main/resources/vsrc/CerebraSSimStubs.v` with a behavioral single-port SRAM model, after tracing zero-weight inference failures to the dummy `sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top` implementation used in Verilator when `` `define WEIGHT_RES `` is present.
-- 2026-03-24: Added Python flattening flow (`scripts/flatten_rtl.py`) and wired it into `CerebraS.scala` with `HasBlackBoxPath` + `addPath`.
-- 2026-03-24: Changed flattened output filename from `CerebraSBlackBox.v` to `CerebraS.v`.
-- 2026-03-24: Removed source-path header line from generated `CerebraS.v` banner.
-- 2026-03-24: Fixed `blackbox.v` RoCC compatibility ports/tie-offs (`rocc_mem_req_bits_no_resp`, `rocc_mem_store_pending`, `rocc_fpu_req_bits_vec`, and explicit tie-offs for unused outputs).
-- 2026-03-24: Fixed syntax issue by moving FPU tie-off `assign` statements out of `accelerator_controller #(...)` parameter block.
-- 2026-03-24: Kept `` `define WEIGHT_RES `` in `rtl/blackbox/blackbox.v` for power-analysis flows and added a simulation-only fallback (`src/main/resources/vsrc/CerebraSSimStubs.v`) that is conditionally added by `CerebraS.scala` when `WEIGHT_RES` is detected in flattened RTL.
-- 2026-03-24: Removed `#(T_HOLD)` and `#(DELAY)` timing controls in `rtl/weight_resolver/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h.v` to avoid Verilator `NEEDTIMINGOPT` parser errors.
-- 2026-03-24: Reworked the RoCC handshake in `rtl/blackbox/blackbox.v` so commands are accepted only when idle, command fields are latched on accept, responses are registered and held until `rocc_resp_ready`, and `rocc_busy` stays asserted while a command or response is in flight.
-- 2026-03-24: Cleaned `rtl/accelerator_controller/accelerator_controller.v` to remove latch-prone combinational updates for `ready` and `init_packet_done_reg`, keeping completion signaling synchronous behind the blackbox wrapper.
-- 2026-03-24: Tightened `rtl/accelerator_controller/accelerator_controller.v` so only zero-flit spike poll commands may retire a timestep (`TIMESTEP_CHECK` / `RST_POTENTIAL`), preventing stale `spike_done=1` from advancing the accelerator immediately after an end-of-timestep input packet is injected.
-- 2026-03-24: Fixed gated-clock reset propagation in `rtl/neuron_cluster/cluster_controller/cluster_controller.v` and `rtl/neuron_cluster/neuron_layer/neuron_layer.v` so the cluster pipeline and per-neuron state are synchronously reset before inference, and so newly enabled neurons begin in the done state until the first real timestep.
-- 2026-03-24: Updated the standalone RTL benches (`rtl/blackbox/blackbox_tb.v` and `rtl/accelerator_controller/accelerator_controller_tb.v`) to drive the repaired RoCC/controller handshake explicitly.
-- 2026-03-24: Added simulation-only `cerebras-debug:` poll logging in `rtl/blackbox/blackbox.v` to dump the `accelerator_done` reduction inputs when zero-flit spike polls keep returning `done=0`.
-- 2026-03-24: Extended the simulation-only `cerebras-debug:` poll logging in `rtl/blackbox/blackbox.v` with per-cluster triplets for cluster group 0 (`incoming_forwarder_done/outgoing_enc_done/spikes_done`) so stuck `all_clusters_done` cases can be localized to a specific cluster sub-block.
-- 2026-03-24: Added simulation-only output-path logging in `rtl/neuron_cluster/outgoing_enc/outgoing_enc.v` and `rtl/neuron_accelerator/neuron_accelerator.v` to trace vote-packet creation (`outgoing-enc`), group-level forwarding (`group-out`), and final writes into the accelerator main output FIFO (`main-out`).
-- 2026-03-24: Added simulation-only input/weight-path logging in `rtl/neuron_cluster/incoming_forwarder/incoming_forwarder.v` and `rtl/neuron_cluster/neuron_cluster.v` to trace source-packet row matches (`incoming-forwarder`) and cluster weight loads (`neuron-cluster load-weight`) during inference.
-- 2026-03-24: Added simulation-only `weight-resolver` logging in `rtl/weight_resolver/weight_resolver.v` to trace SRAM write requests, write-fire cycles, read requests, and returned weight data while debugging zero-weight inference behavior.
+This README assumes you are running from the Chipyard repository root.
 
-## RoCC Handshake Notes
-- `rocc_cmd_ready` now means command acceptance, not command completion.
-- The blackbox latches `funct`, `rd`, `rs1`, `rs2`, and `xd` on `rocc_cmd_valid && rocc_cmd_ready`.
-- `accelerator_controller.ready` is treated as an internal transaction-done pulse inside `blackbox.v`.
-- `rocc_resp_valid` is now independent from `rocc_cmd_valid` and remains asserted until `rocc_resp_ready`.
-- `rocc_busy` is asserted whenever the wrapper is processing a latched command or waiting to retire a response.
+For Chipyard installation and environment setup, use the official documentation:
 
-TODO:
-%Warning-REDEFMACRO: Redefining existing define: 'VERILATOR', with different value: ''
-                     ... Location of previous definition, with value: '1'
-                     ... For warning description see https://verilator.org/warn/REDEFMACRO?v=5.022
-                     ... Use "/* verilator lint_off REDEFMACRO */" and lint_on around source to disable this message.
-%Warning-PINMISSING: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3339:15: Cell has missing pin: 'data_out_done'
- 3339 |             ) init_router_lower (
-      |               ^~~~~~~~~~~~~~~~~
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:52:28: Ascending bit range vector: left < right of bit range: [0:4]
-                                                                                                                                                             : ... note: In instance 'TestDriver'
-   52 |   localparam fp_encoding_t [0:NUM_FP_FORMATS-1] FP_ENCODINGS  = '{
-      |                            ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:61:17: Ascending bit range vector: left < right of bit range: [0:4]
-                                                                                                                                                             : ... note: In instance 'TestDriver'
-   61 |   typedef logic [0:NUM_FP_FORMATS-1]       fmt_logic_t;     
-      |                 ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:107:17: Ascending bit range vector: left < right of bit range: [0:3]
-                                                                                                                                                              : ... note: In instance 'TestDriver'
-  107 |   typedef logic [0:NUM_INT_FORMATS-1] ifmt_logic_t;  
-      |                 ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:62:17: Ascending bit range vector: left < right of bit range: [0:4]
-                                                                                                                                                             : ... note: In instance 'TestDriver'
-   62 |   typedef logic [0:NUM_FP_FORMATS-1][31:0] fmt_unsigned_t;  
-      |                 ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:201:26: Ascending bit range vector: left < right of bit range: [0:3]
-                                                                                                                                                              : ... note: In instance 'TestDriver'
-  201 |   typedef fmt_unsigned_t [0:NUM_OPGROUPS-1] opgrp_fmt_unsigned_t;
-      |                          ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:196:23: Ascending bit range vector: left < right of bit range: [0:4]
-                                                                                                                                                              : ... note: In instance 'TestDriver'
-  196 |   typedef unit_type_t [0:NUM_FP_FORMATS-1] fmt_unit_types_t;
-      |                       ^
-%Warning-ASCRANGE: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:199:28: Ascending bit range vector: left < right of bit range: [0:3]
-                                                                                                                                                              : ... note: In instance 'TestDriver'
-  199 |   typedef fmt_unit_types_t [0:NUM_OPGROUPS-1] opgrp_fmt_unit_types_t;
-      |                            ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:269:21: Operator CASE expects 8 bits on the Case expression, but Case expression's VARREF 'work_mode_data' generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.neuron_layer_inst.neuron_gen[31].neuron_inst.controller'
-  269 |                     case (work_mode_data)
-      |                     ^~~~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:84:32: Operator ASSIGNDLY expects 32 bits on the Assign RHS, but Assign RHS's REPLICATE generates 64 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.neuron_layer_inst.neuron_gen[31].neuron_inst.decay'
-   84 |             membrane_potential <= {{32{new_potential[31]}}, new_potential};
-      |                                ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:906:35: Operator EQ expects 32 or 5 bits on the LHS, but LHS's VARREF 'rd_ptr' generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst.fifo_gen_in[0].fifo_inst_in'
-  906 |                 rd_ptr <= (rd_ptr == DEPTH-1) ? 0 : rd_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:914:35: Operator EQ expects 32 or 5 bits on the LHS, but LHS's VARREF 'wr_ptr' generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst.fifo_gen_in[0].fifo_inst_in'
-  914 |                 wr_ptr <= (wr_ptr == DEPTH-1) ? 0 : wr_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:906:35: Operator EQ expects 32 or 4 bits on the LHS, but LHS's VARREF 'rd_ptr' generates 3 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].weight_resolver_inst.buffer_gen[0].buffer_inst'
-  906 |                 rd_ptr <= (rd_ptr == DEPTH-1) ? 0 : rd_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:914:35: Operator EQ expects 32 or 4 bits on the LHS, but LHS's VARREF 'wr_ptr' generates 3 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].weight_resolver_inst.buffer_gen[0].buffer_inst'
-  914 |                 wr_ptr <= (wr_ptr == DEPTH-1) ? 0 : wr_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:906:35: Operator EQ expects 32 or 6 bits on the LHS, but LHS's VARREF 'rd_ptr' generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.main_fifo_in'
-  906 |                 rd_ptr <= (rd_ptr == DEPTH-1) ? 0 : rd_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:914:35: Operator EQ expects 32 or 6 bits on the LHS, but LHS's VARREF 'wr_ptr' generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.main_fifo_in'
-  914 |                 wr_ptr <= (wr_ptr == DEPTH-1) ? 0 : wr_ptr + 1;
-      |                                   ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:827:33: Operator ASSIGNW expects 5 bits on the Assign RHS, but Assign RHS's FUNCREF 'onehot_to_index' generates 32 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].gen_neuron_cluster[3].neuron_cluster_inst.outgoing_enc'
-  827 |     assign selected_spike_index = onehot_to_index(selected_spike);
-      |                                 ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:847:28: Operator ASSIGNDLY expects 11 bits on the Assign RHS, but Assign RHS's REPLICATE generates 13 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].gen_neuron_cluster[3].neuron_cluster_inst.outgoing_enc'
-  847 |                     packet <= {cluster_id, selected_spike_index[4:0]};
-      |                            ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:596:37: Operator ASSIGN expects 5 bits on the Assign RHS, but Assign RHS's VARREF 'i' generates 32 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  596 |                     found_row_index = i;
-      |                                     ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:594:41: Operator NEQ expects 7 bits on the RHS, but RHS's CONST '6'h3f' generates 6 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  594 |                 if (cluster_id_table[i] != 6'h3F && cluster_id_table[i] == packet[10:5]) begin
-      |                                         ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:594:73: Operator EQ expects 7 bits on the RHS, but RHS's SEL generates 6 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  594 |                 if (cluster_id_table[i] != 6'h3F && cluster_id_table[i] == packet[10:5]) begin
-      |                                                                         ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:616:37: Operator ASSIGNDLY expects 7 bits on the Assign RHS, but Assign RHS's CONST '6'h3f' generates 6 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  616 |                 cluster_id_table[i] <= 6'h3F;
-      |                                     ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:623:80: Operator SHIFTL expects 11 bits on the LHS, but LHS's VARREF 'found_row_index' generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  623 |                     weight_addr_out <= base_weight_addr_reg + (found_row_index << 5) + packet[4:0];
-      |                                                                                ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:623:86: Operator ADD expects 11 bits on the RHS, but RHS's SEL generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  623 |                     weight_addr_out <= base_weight_addr_reg + (found_row_index << 5) + packet[4:0];
-      |                                                                                      ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:638:38: Operator ASSIGNDLY expects 11 bits on the Assign RHS, but Assign RHS's VARREF 'base_weight_addr' generates 16 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.incoming_forwarder'
-  638 |                 base_weight_addr_reg <= base_weight_addr;
-      |                                      ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:707:39: Operator ASSIGNDLY expects 5 bits on the Assign RHS, but Assign RHS's VARREF 'data' generates 8 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.controller'
-  707 |                             neuron_id <= data;
-      |                                       ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:735:43: Operator ASSIGNDLY expects 6 bits on the Assign RHS, but Assign RHS's VARREF 'data' generates 8 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].gen_neuron_cluster[0].neuron_cluster_inst.controller'
-  735 |                             if_cluster_id <= data;
-      |                                           ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1888:40: Operator ASSIGNW expects 4 bits on the Assign RHS, but Assign RHS's FUNCREF 'onehot_to_index' generates 32 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 1888 |     assign current_selected_port_index = onehot_to_index(selected_port);
-      |                                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1946:62: Operator ADD expects 32 or 6 bits on the RHS, but RHS's ARRAYSEL generates 2 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 1946 |         assign fifo_space_available[0] = (main_fifo_count_in + inflight_count_reg[0]) < main_fifo_depth;
-      |                                                              ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1948:67: Operator ADD expects 32 or 5 bits on the RHS, but RHS's ARRAYSEL generates 2 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 1948 |             assign fifo_space_available[j] = (fifo_count_out[j-1] + inflight_count_reg[j]) < fifo_depth;
-      |                                                                   ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1994:38: Operator ASSIGNDLY expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'store_selected_port' generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 1994 |             prev_store_selected_port <= store_selected_port;
-      |                                      ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1995:33: Operator ASSIGNDLY expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'forwarded_port' generates 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 1995 |             prev_forwarded_port <= forwarded_port;
-      |                                 ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2028:33: Operator ASSIGNDLY expects 5 bits on the Assign RHS, but Assign RHS's VARREF 'current_selected_port_index' generates 4 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2028 |             store_selected_port <= current_selected_port_index;
-      |                                 ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2034:54: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2034 |                     main_in_data_in <= forwarding_map[store_selected_port][0] ? fifo_out_data_in[(store_selected_port-1)*data_width +: data_width] : 0;
-      |                                                      ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2038:53: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2038 |                 main_fifo_wr_en_in <= forwarding_map[store_selected_port][0];
-      |                                                     ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2043:87: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2043 |                         fifo_in_data_out[l*data_width +: data_width] <= forwarding_map[store_selected_port][l+1] ? fifo_out_data_in[(store_selected_port-1)*data_width +: data_width] : 0;
-      |                                                                                       ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2047:56: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2047 |                     fifo_wr_en_out[l] <= forwarding_map[store_selected_port][l+1];
-      |                                                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2068:67: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2068 |                 end else if (forwarded_port > -1 && forwarding_map[forwarded_port][l]) begin
-      |                                                                   ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2062:58: Bit extraction of array[8:0] requires 4 bit index, not 5 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.spike_forwarder.spike_forwarder_inst'
- 2062 |                     forwarded_port > -1 && forwarding_map[forwarded_port][l]) begin
-      |                                                          ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_data_3x64.sv:26:24: Bit extraction of var[63:0] requires 6 bit index, not 7 bits.
-                                                                                                                                                                               : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.queue.ram_data_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x117.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceA.io_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x112.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sinkC.c_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_12x106.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceC.queue.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1888:40: Operator ASSIGNW expects 3 bits on the Assign RHS, but Assign RHS's FUNCREF 'onehot_to_index' generates 32 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 1888 |     assign current_selected_port_index = onehot_to_index(selected_port);
-      |                                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1946:62: Operator ADD expects 32 or 5 bits on the RHS, but RHS's ARRAYSEL generates 2 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 1946 |         assign fifo_space_available[0] = (main_fifo_count_in + inflight_count_reg[0]) < main_fifo_depth;
-      |                                                              ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1948:67: Operator ADD expects 32 or 4 bits on the RHS, but RHS's ARRAYSEL generates 2 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 1948 |             assign fifo_space_available[j] = (fifo_count_out[j-1] + inflight_count_reg[j]) < fifo_depth;
-      |                                                                   ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1994:38: Operator ASSIGNDLY expects 3 bits on the Assign RHS, but Assign RHS's VARREF 'store_selected_port' generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 1994 |             prev_store_selected_port <= store_selected_port;
-      |                                      ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:1995:33: Operator ASSIGNDLY expects 3 bits on the Assign RHS, but Assign RHS's VARREF 'forwarded_port' generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 1995 |             prev_forwarded_port <= forwarded_port;
-      |                                 ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2028:33: Operator ASSIGNDLY expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'current_selected_port_index' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2028 |             store_selected_port <= current_selected_port_index;
-      |                                 ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2034:54: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2034 |                     main_in_data_in <= forwarding_map[store_selected_port][0] ? fifo_out_data_in[(store_selected_port-1)*data_width +: data_width] : 0;
-      |                                                      ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2038:53: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2038 |                 main_fifo_wr_en_in <= forwarding_map[store_selected_port][0];
-      |                                                     ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2043:87: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2043 |                         fifo_in_data_out[l*data_width +: data_width] <= forwarding_map[store_selected_port][l+1] ? fifo_out_data_in[(store_selected_port-1)*data_width +: data_width] : 0;
-      |                                                                                       ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2047:56: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2047 |                     fifo_wr_en_out[l] <= forwarding_map[store_selected_port][l+1];
-      |                                                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2068:67: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2068 |                 end else if (forwarded_port > -1 && forwarding_map[forwarded_port][l]) begin
-      |                                                                   ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2062:58: Bit extraction of array[4:0] requires 3 bit index, not 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[0].spike_forwarder_4_inst.spike_forwarder_inst'
- 2062 |                     forwarded_port > -1 && forwarding_map[forwarded_port][l]) begin
-      |                                                          ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2396:28: Operator ASSIGN expects 2 bits on the Assign RHS, but Assign RHS's VARREF 'i' generates 32 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].init_router_lower'
- 2396 |                 input_port = i;
-      |                            ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2525:41: Operator ASSIGNDLY expects 2 bits on the Assign RHS, but Assign RHS's SEL generates 3 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].init_router_lower'
- 2525 |                             port_select <= header_flit[PORT_BITS+LOWER_BITS:LOWER_BITS];
-      |                                         ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2520:41: Operator EQ expects 32 bits on the LHS, but LHS's VARREF 'header_flit' generates 8 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].init_router_lower'
- 2520 |                         if (header_flit == ROUTER_ID) begin
-      |                                         ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2396:28: Operator ASSIGN expects 3 bits on the Assign RHS, but Assign RHS's VARREF 'i' generates 32 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.init_router_upper'
- 2396 |                 input_port = i;
-      |                            ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2525:41: Operator ASSIGNDLY expects 3 bits on the Assign RHS, but Assign RHS's SEL generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.init_router_upper'
- 2525 |                             port_select <= header_flit[PORT_BITS+LOWER_BITS:LOWER_BITS];
-      |                                         ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x119.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.coupler_from_port_named_serial_tl_0_in.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x106.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.cbus.coupler_to_prci_ctrl.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x104.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.cbus.wrapped_error_device.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/data_33x44.sv:26:24: Bit extraction of var[63:0] requires 6 bit index, not 7 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.requests.data_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Error: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:2975:5: Cannot find file containing module: 'sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top'
- 2975 |     sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top weight_sram_inst (
-      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-        ... Looked in:
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.v
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.sv
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/common_cells/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/common_cells/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.v
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/common_cells/include/common_cells/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.sv
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.v
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.sv
-             sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top
-             sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.v
-             sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.sv
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/chipyard.harness.TestHarness.SNAPVConfig/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/chipyard.harness.TestHarness.SNAPVConfig/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.v
-             /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/chipyard.harness.TestHarness.SNAPVConfig/sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h_top.sv
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3013:87: Operator COND expects 32 or 16 bits on the Conditional True, but Conditional True's ARRAYSEL generates 11 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].weight_resolver_inst'
- 3013 |     assign weight_addr_in_mem = chip_mode ? weight_addr_init : |store_selected_buffer ? buffer_addr_out[onehot_to_index(store_selected_buffer)] : 0;
-      |                                                                                       ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3013:31: Operator ASSIGNW expects 11 bits on the Assign RHS, but Assign RHS's COND generates 32 or 16 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].weight_resolver_inst'
- 3013 |     assign weight_addr_in_mem = chip_mode ? weight_addr_init : |store_selected_buffer ? buffer_addr_out[onehot_to_index(store_selected_buffer)] : 0;
-      |                               ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3049:39: Operator ASSIGNDLY expects 20 bits on the Assign RHS, but Assign RHS's VARREF 'data' generates 8 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.uut.gen_spike_forwarder_4[1].weight_resolver_inst'
- 3049 |                     weight_flit_count <= data;
-      |                                       ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:45: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                             ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:45: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                             ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:83: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                   ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:83: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                   ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:121: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                         ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:121: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                         ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:159: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                               ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:159: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                               ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:197: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                     ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:197: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                     ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:235: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:235: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:273: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                                                                 ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:273: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                                                                 ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:311: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'select' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                                                                                                       ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Atomics.sv:91:311: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's CONST '2'h0' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.coh_wrapper.l2.inclusive_cache_bank_sched.sourceD.atomics'
-   91 |   assign io_data_out = {_GEN_8[io_a_mask[7] ? select : 2'h0], _GEN_9[io_a_mask[6] ? select : 2'h0], _GEN_6[io_a_mask[5] ? select : 2'h0], _GEN_7[io_a_mask[4] ? select : 2'h0], _GEN_4[io_a_mask[3] ? select : 2'h0], _GEN_5[io_a_mask[2] ? select : 2'h0], _GEN_2[io_a_mask[1] ? select : 2'h0], _GEN_3[io_a_mask[0] ? select : 2'h0]};  
-      |                                                                                                                                                                                                                                                                                                                       ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3624:44: Operator ASSIGN expects 11 bits on the Assign RHS, but Assign RHS's SEL generates 10 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3624 |                 4'd10: selected_spike_data = data_buffer[9:0];
-      |                                            ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3939:50: Operator ASSIGNDLY expects 4 bits on the Assign RHS, but Assign RHS's VARREF 'FLITS_IN_DATA_WIDTH' generates 32 or 7 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3939 |                                 valid_flit_count <= FLITS_IN_DATA_WIDTH;
-      |                                                  ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h1' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h2' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h3' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h4' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h5' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h6' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3948:33: Operator CASE expects 4 bits on the Case Item, but Case Item's CONST '3'h7' generates 3 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3948 |                                 case (flit_count)
-      |                                 ^~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3997:44: Operator NEQ expects 32 or 7 bits on the LHS, but LHS's VARREF 'flit_count' generates 4 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3997 |                             if (flit_count != OUTPUT_REG_SPIKE_COUNT -1)
-      |                                            ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:4023:53: Operator ASSIGNDLY expects 3 bits on the Assign RHS, but Assign RHS's ADD generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 4023 |                             data_out_spike_reg[3:1] <= actual_data_out_count + 1'b1;
-      |                                                     ^~
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:4044:53: Operator ASSIGNDLY expects 3 bits on the Assign RHS, but Assign RHS's ADD generates 4 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 4044 |                             data_out_spike_reg[3:1] <= actual_data_out_count + 1'b1;
-      |                                                     ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:4047:51: Operator GTE expects 32 or 7 bits on the LHS, but LHS's VARREF 'actual_data_out_count' generates 4 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 4047 |                         if (actual_data_out_count >= OUTPUT_REG_SPIKE_COUNT - 1) begin
-      |                                                   ^~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/CerebraS.v:3995:36: Operator LT expects 32 or 7 bits on the LHS, but LHS's VARREF 'flit_count' generates 4 bits.
-                                                                                                                                                                            : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.accel_blackbox.accc'
- 3995 |                     if (flit_count < OUTPUT_REG_SPIKE_COUNT) begin 
-      |                                    ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/rf_31x64.sv:30:24: Bit extraction of var[63:0] requires 6 bit index, not 7 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.core.rf_ext'
-   30 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x40.sv:26:24: Bit extraction of var[63:0] requires 6 bit index, not 7 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.buffer.nodeIn_b_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x120.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x118.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.pbus.buffer_1.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x114.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.bank.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x109.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.buffer.nodeOut_c_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:40: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_0' generates 3 bits.
-                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:40: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:90: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_1' generates 3 bits.
-                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:90: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:140: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_2' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:140: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:190: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_3' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:190: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:240: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_4' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:240: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:290: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_5' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:290: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:340: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_6' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:340: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:390: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_7' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:390: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:440: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_8' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:440: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:490: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_9' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:490: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:541: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_10' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:541: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:593: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_11' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:593: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:645: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_12' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:645: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:697: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_13' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:697: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:749: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_14' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:749: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:801: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_15' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:801: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:853: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_16' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:853: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:905: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_17' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:905: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:957: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_18' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:957: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                        : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1009: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_19' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1009: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1061: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_20' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1061: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1113: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_21' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1113: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1165: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_22' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1165: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1217: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_23' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1217: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1269: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_24' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1269: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1321: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_25' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1321: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1373: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_26' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1373: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1425: Operator COND expects 32 or 5 bits on the Conditional True, but Conditional True's VARREF 'tgtPages_27' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/BTB.sv:987:1425: Operator COND expects 32 or 5 bits on the Conditional False, but Conditional False's CONST '3'h0' generates 3 bits.
-                                                                                                                                                                         : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.frontend.btb'
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/AsyncQueueSink_Phit.sv:127:27: Operator XOR expects 32 or 6 bits on the LHS, but LHS's VARREF '_index_T' generates 3 bits.
-                                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.serial_tl_domain.phy.in_phits_in_async_4.sink'
-  127 |     .io_d  (_GEN[_index_T ^ {ridx_incremented[3], 2'h0}]),  
-      |                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/AsyncQueueSink_Phit.sv:127:27: Operator XOR expects 32 or 6 bits on the RHS, but RHS's REPLICATE generates 3 bits.
-                                                                                                                                                                                       : ... note: In instance 'TestDriver.testHarness.chiptop0.system.serial_tl_domain.phy.in_phits_in_async_4.sink'
-  127 |     .io_d  (_GEN[_index_T ^ {ridx_incremented[3], 2'h0}]),  
-      |                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/TLWidthWidget1.sv:217:56: Operator COND expects 32 or 4 bits on the Conditional True, but Conditional True's VARREF 'repeat_sel_sel_sources_0' generates 3 bits.
-                                                                                                                                                                                  : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.coupler_from_debug_sb.widget'
-  217 |   assign auto_anon_in_d_bits_data = _GEN[(repeat_first ? repeat_sel_sel_sources_0 : repeat_sel_hold_r) & _repeat_limit_T[2:0] | repeat_count];  
-      |                                                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/TLWidthWidget1.sv:217:56: Operator COND expects 32 or 4 bits on the Conditional False, but Conditional False's VARREF 'repeat_sel_hold_r' generates 3 bits.
-                                                                                                                                                                                  : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.coupler_from_debug_sb.widget'
-  217 |   assign auto_anon_in_d_bits_data = _GEN[(repeat_first ? repeat_sel_sel_sources_0 : repeat_sel_hold_r) & _repeat_limit_T[2:0] | repeat_count];  
-      |                                                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/TLWidthWidget1.sv:217:104: Operator AND expects 32 or 4 bits on the RHS, but RHS's SEL generates 3 bits.
-                                                                                                                                                                                   : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.coupler_from_debug_sb.widget'
-  217 |   assign auto_anon_in_d_bits_data = _GEN[(repeat_first ? repeat_sel_sel_sources_0 : repeat_sel_hold_r) & _repeat_limit_T[2:0] | repeat_count];  
-      |                                                                                                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/TLWidthWidget1.sv:217:127: Operator OR expects 32 or 4 bits on the RHS, but RHS's VARREF 'repeat_count' generates 3 bits.
-                                                                                                                                                                                   : ... note: In instance 'TestDriver.testHarness.chiptop0.system.fbus.coupler_from_debug_sb.widget'
-  217 |   assign auto_anon_in_d_bits_data = _GEN[(repeat_first ? repeat_sel_sel_sources_0 : repeat_sel_hold_r) & _repeat_limit_T[2:0] | repeat_count];  
-      |                                                                                                                               ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Rocket.sv:1038:43: Operator COND expects 32 or 7 bits on the Conditional True, but Conditional True's CONST '2'h3' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.core'
- 1038 |       mem_reg_rs2 <= _GEN_15[ex_ctrl_rocc ? 2'h3 : ex_reg_mem_size];  
-      |                                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/Rocket.sv:1038:43: Operator COND expects 32 or 7 bits on the Conditional False, but Conditional False's VARREF 'ex_reg_mem_size' generates 2 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.chiptop0.system.tile_prci_domain.element_reset_domain_rockettile.core'
- 1038 |       mem_reg_rs2 <= _GEN_15[ex_ctrl_rocc ? 2'h3 : ex_reg_mem_size];  
-      |                                           ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x64.sv:26:24: Bit extraction of var[63:0] requires 6 bit index, not 7 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.ram.buffer.nodeIn_d_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHTRUNC: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/ram_2x116.sv:26:24: Bit extraction of var[127:0] requires 7 bit index, not 8 bits.
-                                                                                                                                                                           : ... note: In instance 'TestDriver.testHarness.ram.buffer.nodeOut_a_q.ram_ext'
-   26 |             _RANDOM_MEM[j +: 32] = $random;  
-      |                        ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/AsyncQueueSink_Phit_TestHarness_UNIQUIFIED.sv:127:27: Operator XOR expects 32 or 6 bits on the LHS, but LHS's VARREF '_index_T' generates 3 bits.
-                                                                                                                                                                                                              : ... note: In instance 'TestDriver.testHarness.ram.phy.in_phits_in_async_4.sink'
-  127 |     .io_d  (_GEN[_index_T ^ {ridx_incremented[3], 2'h0}]),  
-      |                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/AsyncQueueSink_Phit_TestHarness_UNIQUIFIED.sv:127:27: Operator XOR expects 32 or 6 bits on the RHS, but RHS's REPLICATE generates 3 bits.
-                                                                                                                                                                                                              : ... note: In instance 'TestDriver.testHarness.ram.phy.in_phits_in_async_4.sink'
-  127 |     .io_d  (_GEN[_index_T ^ {ridx_incremented[3], 2'h0}]),  
-      |                           ^
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/sims/verilator/generated-src/chipyard.harness.TestHarness.SNAPVConfig/gen-collateral/SimDRAM.v:166:19: Operator FUNCREF 'memory_init' expects 64 bits on the Function Argument, but Function Argument's VARREF 'MEM_BASE' generates 40 bits.
-                                                                                                                                                                          : ... note: In instance 'TestDriver.testHarness.simdram'
-  166 |         channel = memory_init(CHIP_ID, MEM_SIZE, WORD_SIZE, LINE_SIZE, ID_BITS, CLOCK_HZ, MEM_BASE, ADDR_BITS);
-      |                   ^~~~~~~~~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:102:9: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's ENUMITEMREF 'INT8' generates 2 bits.
-                                                                                                                                                                : ... note: In instance 'TestDriver'
-  102 |         return INT8;
-      |         ^~~~~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:307:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
-                                                                                                                                                                 : ... note: In instance 'TestDriver'
-  307 |     return FP_ENCODINGS[fmt].exp_bits + FP_ENCODINGS[fmt].man_bits + 1;
-      |                         ^~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:307:54: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
-                                                                                                                                                                 : ... note: In instance 'TestDriver'
-  307 |     return FP_ENCODINGS[fmt].exp_bits + FP_ENCODINGS[fmt].man_bits + 1;
-      |                                                      ^~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:330:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
-                                                                                                                                                                 : ... note: In instance 'TestDriver'
-  330 |     return FP_ENCODINGS[fmt].exp_bits;
-      |                         ^~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:335:25: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
-                                                                                                                                                                 : ... note: In instance 'TestDriver'
-  335 |     return FP_ENCODINGS[fmt].man_bits;
-      |                         ^~~
-%Warning-WIDTHEXPAND: /home/sanka/projects/Neuromorphic/FYP/chipyard/generators/radiance/src/main/resources/vsrc/vortex/third_party/fpnew/src/fpnew_pkg.sv:340:39: Operator SUB expects 32 or 7 bits on the RHS, but RHS's VARREF 'fmt' generates 3 bits.
-                                                                                                                                                                 : ... note: In instance 'TestDriver'
-  340 |     return unsigned'(2**(FP_ENCODINGS[fmt].exp_bits-1)-1);  
-      |                                       ^~~
-%Error: Exiting due to 1 error(s)
+- https://chipyard.readthedocs.io/en/latest/
+
+At minimum, make sure your Chipyard environment is initialized before running the examples:
+
+```bash
+source env.sh
+cmake -S tests -B tests/build -D CMAKE_BUILD_TYPE=Debug
+```
+
+## Directory Structure
+
+The generator-specific layout is:
+
+```text
+generators/cerebra-s/
+|-- README.md
+|-- scripts/
+|   |-- flatten_rtl.py
+|   `-- generate_iris_header.py
+`-- src/
+    `-- main/
+        |-- resources/
+        |   `-- vsrc/
+        |       |-- CerebraS.v
+        |       |-- CerebraSSimStubs.v
+        |       `-- Neuromorphic-Accelerator/
+        |           |-- rtl/
+        |           |-- models/
+        |           |-- analysis/
+        |           `-- synopsys/
+        `-- scala/
+            |-- CerebraS.scala
+            `-- WithCerebraS.scala
+```
+
+Related Chipyard files used by the examples:
+
+- `generators/chipyard/src/main/scala/config/SNAPVConfig.scala`: enables CerebraS, SPI flash, and the Verilator flash model used by the flash-backed tests
+- `tests/CMakeLists.txt`: builds the TinySNN bare-metal binaries
+- `tests/spiflash.py`: creates `tests/spiflash.img` with the Iris and MNIST datasets
+- `tests/tinysnn-iris.c` and `tests/tinysnn-mnist.c`: single-sample smoke tests
+- `tests/tinysnn-iris-flash.c` and `tests/tinysnn-mnist-flash.c`: dataset-backed tests that read samples from SPI flash
+- `tests/tinysnn/`: TinySNN runtime, CerebraS backend, and pre-generated Iris/MNIST accelerator artifacts
+
+## What Each Part Does
+
+- `src/main/scala/CerebraS.scala`: Chipyard wrapper for the accelerator blackbox
+- `src/main/scala/WithCerebraS.scala`: config fragment that mixes the accelerator into the design
+- `scripts/flatten_rtl.py`: flattens the accelerator RTL into `src/main/resources/vsrc/CerebraS.v`
+- `src/main/resources/vsrc/Neuromorphic-Accelerator/rtl/blackbox/blackbox.v`: accelerator top used as the flattening input
+- `tests/tinysnn/tinysnn_cerebras.c`: TinySNN runtime path that programs and drives the accelerator through RoCC commands
+- `tests/tinysnn/iris_cerebras_artifact.h` and `tests/tinysnn/mnist_cerebras_artifact.h`: frozen placement/programming artifacts used by the Chipyard tests
+
+## Running The Iris And MNIST Examples
+
+### 1. Build the bare-metal test binaries
+
+Single-sample smoke tests:
+
+```bash
+source env.sh
+cmake -S tests -B tests/build -D CMAKE_BUILD_TYPE=Debug
+cmake --build tests/build --target tinysnn-iris tinysnn-mnist
+```
+
+Flash-backed dataset tests:
+
+```bash
+source env.sh
+cmake -S tests -B tests/build -D CMAKE_BUILD_TYPE=Debug
+cmake --build tests/build --target spiflash_img tinysnn-iris-flash tinysnn-mnist-flash
+```
+
+### 2. Run the smoke tests in Verilator
+
+These run one fixed sample per model without using SPI flash.
+
+```bash
+make -C sims/verilator \
+  CONFIG=SNAPVConfig \
+  BINARY=../../tests/build/tinysnn-iris.riscv \
+  LOADMEM=1 \
+  TIMEOUT_CYCLES=50000000 \
+  run-binary-fast
+```
+
+```bash
+make -C sims/verilator \
+  CONFIG=SNAPVConfig \
+  BINARY=../../tests/build/tinysnn-mnist.riscv \
+  LOADMEM=1 \
+  TIMEOUT_CYCLES=50000000 \
+  run-binary-fast
+```
+
+### 3. Run the flash-backed Iris and MNIST examples
+
+These use `tests/spiflash.img`, which is generated by `tests/spiflash.py` and contains both datasets.
+
+```bash
+cd sims/verilator
+make \
+  CONFIG=SNAPVConfig \
+  BINARY=../../tests/build/tinysnn-iris-flash.riscv \
+  LOADMEM=1 \
+  TIMEOUT_CYCLES=50000000 \
+  SIM_FLAGS="+spiflash0=../../tests/spiflash.img" \
+  run-binary-fast
+```
+
+```bash
+cd sims/verilator
+make \
+  CONFIG=SNAPVConfig \
+  BINARY=../../tests/build/tinysnn-mnist-flash.riscv \
+  LOADMEM=1 \
+  TIMEOUT_CYCLES=50000000 \
+  SIM_FLAGS="+spiflash0=../../tests/spiflash.img" \
+  run-binary-fast
+```
+
+## What To Expect
+
+- `tinysnn-iris` and `tinysnn-mnist` are quick smoke tests for one sample each
+- `tinysnn-iris-flash` scans the Iris dataset from SPI flash and reports per-sample mismatches plus final accuracy
+- `tinysnn-mnist-flash` scans the MNIST test set from SPI flash, prints periodic progress, and reports final accuracy
+
+## Current Limits
+
+- Dense feedforward LIF models only
+- RATE encoding and RATE decoding only
+- No bias support on the accelerator path
+- TinySNN artifacts are generated offline and compiled into headers before simulation
