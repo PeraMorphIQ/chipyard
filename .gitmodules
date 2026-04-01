@@ -163,3 +163,6 @@
 [submodule "generators/radiance"]
 	path = generators/radiance
 	url = https://github.com/ucb-bar/radiance.git
+[submodule "tests/tinysnn"]
+	path = tests/tinysnn
+	url = git@github.com:PeraMorphIQ/TinySNN.git
