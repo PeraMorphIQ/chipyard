@@ -166,3 +166,6 @@
 [submodule "tests/tinysnn"]
 	path = tests/tinysnn
 	url = git@github.com:PeraMorphIQ/TinySNN.git
+[submodule "generators/cerebra-s/src/main/resources/vsrc/Neuromorphic-Accelerator"]
+	path = generators/cerebra-s/src/main/resources/vsrc/Neuromorphic-Accelerator
+	url = git@github.com:PeraMorphIQ/Neuromorphic-Accelerator.git
