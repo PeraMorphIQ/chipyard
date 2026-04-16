@@ -124,10 +124,11 @@ make \
   CONFIG=SNAPVConfig \
   BINARY=../../tests/build/tinysnn-mnist-flash.riscv \
   LOADMEM=1 \
-  TIMEOUT_CYCLES=50000000 \
+  TIMEOUT_CYCLES=500000000000 \
   SIM_FLAGS="+spiflash0=../../tests/spiflash.img" \
   run-binary-fast
 ```
+
 
 ## What To Expect
 
