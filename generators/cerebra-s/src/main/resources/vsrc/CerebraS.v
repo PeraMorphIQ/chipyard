@@ -43,6 +43,7 @@
 
 module potential_decay(
     input wire clk,
+    input wire enable,
     input wire rst,
     input wire load,
     input wire time_step,
@@ -52,26 +53,29 @@ module potential_decay(
     output reg [31:0] output_potential_decay
 );
     
-    reg [31:0] membrane_potential;
-    reg prev_time_step;
+    (* keep = "true" *) reg [31:0] membrane_potential;
+    (* keep = "true" *) reg prev_time_step;
 
     always @(posedge clk) begin
-        prev_time_step <= time_step;
         if (rst) begin
             output_potential_decay <= 0;
-        end else if (time_step && !prev_time_step) begin
-            if (mode == `INIT) begin
-                // Do nothing
-            end else if (mode == `LIF2) begin
-                output_potential_decay <= {{1{membrane_potential[31]}}, membrane_potential[31:1]};
-            end else if (mode == `LIF4) begin
-                output_potential_decay <= {{2{membrane_potential[31]}}, membrane_potential[31:2]};
-            end else if (mode == `LIF8) begin
-                output_potential_decay <= {{3{membrane_potential[31]}}, membrane_potential[31:3]};
-            end else if (mode == `LIF24) begin
-                output_potential_decay <= {{1{membrane_potential[31]}}, membrane_potential[31:1]} + {{2{membrane_potential[31]}}, membrane_potential[31:2]};
-            end else if(mode == `IDLE) begin
-                // do nothing
+            prev_time_step <= 0;
+        end else if (enable) begin
+            prev_time_step <= time_step;
+            if (time_step && !prev_time_step) begin
+                if (mode == `INIT) begin
+                    // Do nothing
+                end else if (mode == `LIF2) begin
+                    output_potential_decay <= {{1{membrane_potential[31]}}, membrane_potential[31:1]};
+                end else if (mode == `LIF4) begin
+                    output_potential_decay <= {{2{membrane_potential[31]}}, membrane_potential[31:2]};
+                end else if (mode == `LIF8) begin
+                    output_potential_decay <= {{3{membrane_potential[31]}}, membrane_potential[31:3]};
+                end else if (mode == `LIF24) begin
+                    output_potential_decay <= {{1{membrane_potential[31]}}, membrane_potential[31:1]} + {{2{membrane_potential[31]}}, membrane_potential[31:2]};
+                end else if(mode == `IDLE) begin
+                    // do nothing
+                end
             end
         end
     end
@@ -79,9 +83,10 @@ module potential_decay(
     always @(posedge clk) begin
         if (rst || rst_potential) begin
             membrane_potential <= 0;
-        end
-        if (load) begin
-            membrane_potential <= {{32{new_potential[31]}}, new_potential};
+        end else if (enable) begin
+            if (load) begin
+                membrane_potential <= {{32{new_potential[31]}}, new_potential};
+            end
         end
     end
 
@@ -90,6 +95,7 @@ endmodule
 
 module potential_adder (
     input wire clk,
+    input wire enable,
     input wire rst,        
     input wire time_step,      
     input wire [31:0] input_weight, 
@@ -102,9 +108,9 @@ module potential_adder (
 );
 
     // Common Signals
-    wire signed [31:0] weight_added;
-    wire signed [31:0] reset_value;
-    reg signed [31:0] v_threshold;
+    (* keep = "true" *) wire signed [31:0] weight_added;
+    (* keep = "true" *) wire signed [31:0] reset_value;
+    (* keep = "true" *) reg signed [31:0] v_threshold;
     
     reg adder_state;
     reg prev_time_step;
@@ -113,7 +119,7 @@ module potential_adder (
     always @(posedge clk) begin
         if (rst) begin
             v_threshold <= 0;
-        end else if (load) begin
+        end else if (enable && load) begin
             v_threshold <= input_weight;
         end
     end
@@ -127,30 +133,34 @@ module potential_adder (
 
     // Final potential calculation and spike detection
     always @(posedge clk) begin
-        prev_time_step <= time_step;
         if (rst) begin
             final_potential <= 0;
             spike <= 0;
             done <= 0;
             prev_time_step <= 0;
             adder_state <= 0;
-        end else if (time_step && !prev_time_step) begin
-            adder_state <= 1;
-        end else if(adder_state == 1) begin
-            spike <= (weight_added > v_threshold);
-            final_potential <= reset_value;
-            done <= 1;
-            adder_state <= 0;
-        end else begin
-            done <= 0;
-            spike <= 0;
+        end else if (enable) begin
+            prev_time_step <= time_step;
+            if (time_step && !prev_time_step) begin
+                adder_state <= 1;
+            end else if(adder_state == 1) begin
+                spike <= (weight_added > v_threshold);
+                final_potential <= reset_value;
+                done <= 1;
+                adder_state <= 0;
+            end else begin
+                done <= 0;
+                spike <= 0;
+            end
         end
     end
+
 endmodule
 `timescale 1ns/100ps
 
 module accumulator (
     input  clk,        // System clock
+    input  enable,     // Clock enable (CE) — registers update only when high
     input  rst,        // Reset signal
     input  time_step,  // Time step pulse (sync signal)
     input  load,       // Load signal for setting weights
@@ -158,13 +168,13 @@ module accumulator (
     output reg [31:0] accumulated_out // Output accumulated weight (32-bit)
 );
 
-    reg [31:0] accumulated_reg;     // 32-bit accumulation register
+    (* keep = "true" *) reg [31:0] accumulated_reg;     // 32-bit accumulation register
     reg prev_time_step_val;                     
 
     always @(posedge clk) begin
         if(rst) begin
             accumulated_reg <= 32'b0;
-        end else begin
+        end else if (enable) begin
             if(time_step && !prev_time_step_val) begin
                 accumulated_reg <= 0;
             end
@@ -175,12 +185,14 @@ module accumulator (
     end
 
     always @(posedge clk) begin
-        prev_time_step_val <= time_step;
         if(rst) begin
             accumulated_out <= 32'b0;
             prev_time_step_val <= 0;
-        end else if(time_step && !prev_time_step_val) begin
-            accumulated_out <= accumulated_reg; // Output accumulated weight
+        end else if (enable) begin
+            prev_time_step_val <= time_step;
+            if(time_step && !prev_time_step_val) begin
+                accumulated_out <= accumulated_reg; // Output accumulated weight
+            end
         end
     end
 
@@ -201,7 +213,7 @@ endmodule
 module controller(
     input wire load_data,
     input wire [7:0] data,
-    input wire clk, rst,
+    input wire clk, enable, rst,
     output reg load,
     output reg adder_load,
     output reg [31:0] value,
@@ -230,7 +242,7 @@ module controller(
             buffer[2] <= 0;
             adder_load <= 0;
             buffer_status <= 0;
-        end else if (load_data) begin
+        end else if (enable && load_data) begin
             case (controller_status)
                 `MODE_SELECT: begin
                     if(data == `END_PACKET) begin
@@ -295,7 +307,7 @@ module controller(
                     controller_status <= `MODE_SELECT;
                 end
             endcase
-        end else begin
+        end else if (enable) begin
             load <= 0;
         end
     end
@@ -332,7 +344,7 @@ endmodule`timescale 1ns/100ps
 // 8. `WORK_MODE` <WORK_MODE><1:0|reset_mode, 3:0|work_mode>
 
 module neuron (
-    input wire clk, rst, time_step, chip_mode,
+    input wire clk, enable, rst, time_step, chip_mode,
     input wire [7:0] data,
     input wire load_data,
     input wire [31:0] neuron_weight_in,
@@ -346,11 +358,11 @@ module neuron (
     wire [2:0] decay_mode;
     wire [1:0] reset_mode;
 
-    wire [31:0] new_potential, final_potential;
-    wire [31:0] output_potential_decay;
-    wire [31:0] accumulated_out;
-    wire [31:0] input_weight; 
-    wire [31:0] decayed_potential;
+    (* keep = "true" *) wire [31:0] new_potential, final_potential;
+    (* keep = "true" *) wire [31:0] output_potential_decay;
+    (* keep = "true" *) wire [31:0] accumulated_out;
+    (* keep = "true" *) wire [31:0] input_weight; 
+    (* keep = "true" *) wire [31:0] decayed_potential;
     wire acc_load, adder_load, adder_done, decay_load, adder_load_en;
     wire [31:0] weight_in;
 
@@ -358,6 +370,7 @@ module neuron (
         .load_data(load_data),
         .data(data),
         .clk(clk),
+        .enable(enable),
         .rst(rst),
         .load(load),
         .adder_load(adder_load_en),
@@ -368,6 +381,7 @@ module neuron (
 
     accumulator acc (
         .clk(clk),
+        .enable(enable),
         .rst(rst),
         .time_step(time_step),
         .load(acc_load),
@@ -377,6 +391,7 @@ module neuron (
 
     potential_decay decay (
         .clk(clk),
+        .enable(enable),
         .rst(rst),
         .load(decay_load),
         .time_step(time_step),
@@ -388,6 +403,7 @@ module neuron (
 
     potential_adder adder (
         .clk(clk),
+        .enable(enable),
         .rst(rst),
         .time_step(time_step),
         .load(adder_load),
@@ -429,6 +445,7 @@ module neuron_layer #(
 )(
     // ================ System Interface ================
     input wire clk,          // System clock
+    input wire cluster_en,   // Cluster-level clock enable (from cluster_controller)
     input wire rst,          // Active-high reset
     input wire time_step,    // Time step signal for neuron updates
     input wire chip_mode,    // Operation mode: 0=layer mode, 1=chip mode
@@ -444,7 +461,7 @@ module neuron_layer #(
     
     // ================ Output Interface ================
     output reg [neuron_bank_size-1:0] spikes_out,  // Spike outputs
-    output wire neurons_done                      // All neurons completed processing
+    output wire neurons_done                       // All neurons completed processing
 );
 
     integer j,k;
@@ -453,28 +470,20 @@ module neuron_layer #(
     wire [neuron_bank_size-1:0] load_data_neuron;  // Decoded load signals
     wire [neuron_bank_size-1:0] neuron_done;      // Individual done signals
     wire [neuron_bank_size-1:0] spikes;           // Raw spike outputs
-    wire [neuron_bank_size-1:0] neuron_clock;
     
-    reg [neuron_bank_size-1:0] prev_neuron_done;  // For edge detection
-    reg [neuron_bank_size-1:0] prev_spikes;       // For edge detection
-    reg [neuron_bank_size-1:0] neuron_done_reg;   // Registered done states
-    reg prev_time_step;                           // For time step edge detection
-    reg [neuron_bank_size-1:0] enable_neuron; // Enable signals for neurons
-
-    genvar i;
-    generate
-        for (i = 0; i < neuron_bank_size; i = i + 1) begin : neuron_clock_gen
-            // Keep per-neuron clocks alive during reset so synchronous-reset
-            // neuron state is initialized before inference begins.
-            assign neuron_clock[i] = clk & (rst | chip_mode | enable_neuron[i]);
-        end
-    endgenerate
+    (* keep = "true" *) reg [neuron_bank_size-1:0] prev_neuron_done;  // For edge detection
+    (* keep = "true" *) reg [neuron_bank_size-1:0] prev_spikes;       // For edge detection
+    (* keep = "true" *) reg [neuron_bank_size-1:0] neuron_done_reg;   // Registered done states
+    (* keep = "true" *) reg prev_time_step;                           // For time step edge detection
+    (* keep = "true" *) reg [neuron_bank_size-1:0] enable_neuron; // Enable signals for neurons
 
     // ================ Neuron Instantiation ================
+    genvar i;
     generate
         for (i = 0; i < neuron_bank_size; i = i + 1) begin : neuron_gen
             neuron neuron_inst (
-                .clk(neuron_clock[i]),
+                .clk(clk),
+                .enable(cluster_en & (chip_mode ? 1'b1 : enable_neuron[i])),
                 .rst(rst),
                 .time_step(time_step),
                 .load_data(load_data_neuron[i]),  // Individual load signal
@@ -545,6 +554,7 @@ module neuron_layer #(
         end
     end
     
+    
 endmodule
 module incoming_forwarder #(
     parameter incoming_weight_table_rows = 32,    // Number of rows in incoming weight table
@@ -553,6 +563,7 @@ module incoming_forwarder #(
 )(
     // Module interface
     input wire clk,                     // Clock signal
+    input wire enable,                  // Clock enable (CE) — registers update only when high
     input wire rst,                   // reset signal
     input wire [10:0] packet,         // Spike packet 11bit
     input wire [$clog2(weight_address_buffer_depth)-1:0] address_buffer_count,  // Current count of addresses in the buffer
@@ -573,9 +584,9 @@ module incoming_forwarder #(
 );
 
     // Storage for weights and their addresses
-    reg [6:0] cluster_id_table [0:31];
-    reg [$clog2(max_weight_table_rows)-1:0] base_weight_addr_reg;
-    reg [4:0] row_index;
+    (* keep = "true" *) reg [6:0] cluster_id_table [0:31];
+    (* keep = "true" *) reg [$clog2(max_weight_table_rows)-1:0] base_weight_addr_reg;
+    (* keep = "true" *) reg [4:0] row_index;
     
     // Control registers
     reg wait_for_data;
@@ -618,32 +629,34 @@ module incoming_forwarder #(
             for (i = 0; i < 32; i = i + 1) begin
                 cluster_id_table[i] <= 6'h3F;
             end
-        end else if(!forwarder_mode) begin
-            wait_for_data <= rd_en;  // Wait for data if FIFO is not empty
-            
-            if  (wait_for_data) begin
-                if (match_found) begin
-                    weight_addr_out <= base_weight_addr_reg + (found_row_index << 5) + packet[4:0];
-                    address_buffer_wr_en <= 1;
+        end else if (enable) begin
+            if(!forwarder_mode) begin
+                wait_for_data <= rd_en;  // Wait for data if FIFO is not empty
+                
+                if  (wait_for_data) begin
+                    if (match_found) begin
+                        weight_addr_out <= base_weight_addr_reg + (found_row_index << 5) + packet[4:0];
+                        address_buffer_wr_en <= 1;
+                    end else begin
+                        // No match found, do not load weights
+                        weight_addr_out <= 0;  // Use incoming address
+                        address_buffer_wr_en <= 0;  // Disable write to address buffer
+                    end
                 end else begin
-                    // No match found, do not load weights
+                    // Not waiting for data, reset address buffer write enable
+                    address_buffer_wr_en <= 0;
                     weight_addr_out <= 0;  // Use incoming address
-                    address_buffer_wr_en <= 0;  // Disable write to address buffer
                 end
-            end else begin
-                // Not waiting for data, reset address buffer write enable
-                address_buffer_wr_en <= 0;
-                weight_addr_out <= 0;  // Use incoming address
+            end else if(forwarder_mode) begin
+                // Storage mode: record incoming weights at specified row_index
+                if(load_addr_in) begin
+                    base_weight_addr_reg <= base_weight_addr;
+                end else if(load_cluster_index) begin
+                    cluster_id_table[row_index] <= {1'b0, cluster_id[5:0]};
+                    row_index <= row_index + 1;
+                end
             end
-        end else if(forwarder_mode) begin
-            // Storage mode: record incoming weights at specified row_index
-            if(load_addr_in) begin
-                base_weight_addr_reg <= base_weight_addr;
-            end else if(load_cluster_index) begin
-                cluster_id_table[row_index] <= {1'b0, cluster_id[5:0]};
-                row_index <= row_index + 1;
-            end
-        end
+        end // enable
     end
 
 endmodule
@@ -669,7 +682,7 @@ module cluster_controller
     input wire load_data,
     input wire [7:0] data,
     input wire chip_mode, 
-    output wire internal_clk,
+    output wire cluster_en_out,
     output reg [$clog2(neurons_per_cluster)-1:0] neuron_id,
     output reg [7:0] neuron_data,
     output reg neuron_load_data,
@@ -679,17 +692,22 @@ module cluster_controller
     output reg if_load_addr_in
 );
 
-    reg [7:0] flit_count;
-    reg [7:0] flit_counter;
-    reg [7:0] work_mode;
-    reg [3:0] state;
-    reg [7:0] buffer_index;   
-    reg cluster_en;
+    (* keep = "true" *) reg [7:0] flit_count;
+    (* keep = "true" *) reg [7:0] flit_counter;
+    (* keep = "true" *) reg [7:0] work_mode;
+    (* keep = "true" *) reg [3:0] state;
+    (* keep = "true" *) reg [7:0] buffer_index;   
+    (* keep = "true" *) reg cluster_en;
 
-    // Keep the cluster clock running during reset so synchronous-reset
-    // submodules below this controller actually see reset edges.
-    assign internal_clk = clk & (rst | chip_mode | cluster_en);
+    // Output the enable condition as a data signal, NOT a gated clock.
+    // Vivado will map this to the CE pin of downstream flip-flops.
+    assign cluster_en_out = chip_mode ? 1'b1 : cluster_en;
 
+    // always @(posedge clk)
+    //     // Changed cluster_id to if_cluster_id
+    //     $display("cluster controller state: cluster id=%0d, load_data=%b, data=0x%02X, chip_mode=%b, cluster_en=%b, neuron_id=%0d, neuron_load_data=%b, if_cluster_id=%0d, if_load_cluster_index=%b, if_base_weight_addr_init=0x%04X, if_load_addr_in=%b",
+    //         if_cluster_id, load_data, data, chip_mode, cluster_en, neuron_id, neuron_load_data, if_cluster_id, if_load_cluster_index, if_base_weight_addr_init, if_load_addr_in);
+    
     always @(posedge clk) begin
         if(rst) begin
             cluster_en <= 0;
@@ -791,6 +809,7 @@ module outgoing_enc #(
     parameter cluster_id = 6'b000000
 )(
     input wire clk,
+    input wire enable,
     input wire rst,
     input wire spikes_done,                          // Indicates spike vector is valid
     input wire fifo_full,
@@ -800,10 +819,11 @@ module outgoing_enc #(
     output wire outgoing_enc_done // Signal to indicate encoding is done
 );
     // ================ Internal Registers ================
-    reg enc_state;
-    reg prev_spikes_done;
-    reg [neurons_can_handle-1:0] sent_spikes; // Track sent spikes
-    reg [neurons_can_handle-1:0] sent_spikes_prev; // Track previous sent spikes
+    (* keep = "true" *) reg enc_state;
+    (* keep = "true" *) reg prev_spikes_done;
+    (* keep = "true" *) reg [neurons_can_handle-1:0] sent_spikes; // Track sent spikes
+    (* keep = "true" *) reg [neurons_can_handle-1:0] sent_spikes_prev; // Track previous sent spikes
+
     wire [neurons_can_handle-1:0] remaining_spikes; // Remaining spikes after masking
     wire [neurons_can_handle-1:0] selected_spike; // Current neuron index
     wire [$clog2(neurons_can_handle)-1:0] selected_spike_index; // Index of the current neuron
@@ -835,8 +855,6 @@ module outgoing_enc #(
     assign outgoing_enc_done = ~(spikes_done && !prev_spikes_done | enc_state);
 
     always @(posedge clk) begin
-        // Edge detection for spikes_done
-        prev_spikes_done <= spikes_done;
         if (rst) begin
             packet <= 0;
             enc_state <= 0;
@@ -844,25 +862,29 @@ module outgoing_enc #(
             wr_en <= 0;  
             sent_spikes <= 0;  
             sent_spikes_prev <= 0; // Reset sent spikes      
-        end else if (spikes_done && !prev_spikes_done) begin
-            enc_state <= 1;  // Begin encoding    // Reset counter at start
-        end else if (enc_state == 1) begin
-            if (!fifo_full) begin
-                if (|selected_spike) begin  // Check masked spikes
-                    sent_spikes_prev <= sent_spikes; // Store previous sent spikes
-                    packet <= {cluster_id, selected_spike_index[4:0]};
-                    sent_spikes <= sent_spikes | selected_spike; // Update sent spikes
-                    wr_en <= 1;
+        end else if (enable) begin
+            // Edge detection for spikes_done
+            prev_spikes_done <= spikes_done;
+            if (spikes_done && !prev_spikes_done) begin
+                enc_state <= 1;  // Begin encoding
+            end else if (enc_state == 1) begin
+                if (!fifo_full) begin
+                    if (|selected_spike) begin  // Check masked spikes
+                        sent_spikes_prev <= sent_spikes; // Store previous sent spikes
+                        packet <= {cluster_id, selected_spike_index[4:0]};
+                        sent_spikes <= sent_spikes | selected_spike; // Update sent spikes
+                        wr_en <= 1;
+                    end else begin
+                        enc_state <= 0; // Move to done state
+                        sent_spikes <= 0; // Reset sent spikes
+                        wr_en <= 0; // done spikes
+                    end
                 end else begin
-                    enc_state <= 0; // Move to done state
-                    sent_spikes <= 0; // Reset sent spikes
-                    wr_en <= 0; // done spikes
+                    sent_spikes <= sent_spikes_prev; // Restore previous sent spikes
+                    wr_en <= 0; // FIFO is full, do not write
                 end
-            end else begin
-                sent_spikes <= sent_spikes_prev; // Restore previous sent spikes
-                wr_en <= 0; // FIFO is full, do not write
             end
-        end
+        end // enable
     end
 
 endmodule
@@ -882,11 +904,11 @@ module fifo #(
 );
 
     // Memory array
-    reg [WIDTH-1:0] mem [0:DEPTH-1];
+    (* keep = "true" *) reg [WIDTH-1:0] mem [0:DEPTH-1];
     
     // Pointers
-    reg [$clog2(DEPTH)-1:0] wr_ptr;           // Write pointer
-    reg [$clog2(DEPTH)-1:0] rd_ptr;           // Read pointer
+    (* keep = "true" *) reg [$clog2(DEPTH)-1:0] wr_ptr;           // Write pointer
+    (* keep = "true" *) reg [$clog2(DEPTH)-1:0] rd_ptr;           // Read pointer
     
     // Read and write enables gated by full/empty status
     wire do_write = wr_en && !full;
@@ -896,8 +918,15 @@ module fifo #(
     assign empty = (count == 0);
     assign full = (count == DEPTH);
     
-    // Handle pointer updates and data movement
-    always @(posedge clk or posedge rst) begin
+    // Memory write — synchronous only (no async reset, enables RAM inference)
+    always @(posedge clk) begin
+        if (do_write) begin
+            mem[wr_ptr] <= din;
+        end
+    end
+
+    // Control logic and read output with synchronous reset
+    always @(posedge clk) begin
         if (rst) begin
             // Reset pointers and count
             wr_ptr <= 0;
@@ -914,9 +943,8 @@ module fifo #(
                 dout <= 0;
             end
             
-            // Update write pointer and write data
+            // Update write pointer
             if (do_write) begin
-                mem[wr_ptr] <= din;
                 wr_ptr <= (wr_ptr == DEPTH-1) ? 0 : wr_ptr + 1;
             end
             
@@ -935,745 +963,6 @@ endmodule
 
 `ifdef NEURON_CLUSTER
 `else
-// Decay modes
-`define INIT 3'b000
-`define LIF2 3'b001
-`define LIF4 3'b010
-`define LIF8 3'b011
-`define LIF24 3'b100
-`define IZHI 3'b101
-`define QUAD 3'b110
-`define IDLE 3'b111
-
-// Adder model
-`define LIF 2'b00
-`define IZHI_AD 2'b01
-`define QIF 2'b10
-`define NONE 2'b11
-
-// Adder init mode
-`define DEFAULT 3'b000
-`define A 3'b001
-`define B 3'b010
-`define C 3'b011
-`define D 3'b100
-`define VT 3'b101
-`define U 3'b110
-`define IDLE 3'b111
-
-// controller working modes
-`define END_PACKET 8'b11111111
-`define DECAY_INIT 8'b11111110
-`define ADDER_A_INIT 8'b11111101
-`define ADDER_B_INIT 8'b11111100
-`define ADDER_C_INIT 8'b11111011
-`define ADDER_D_INIT 8'b11111010
-`define ADDER_VT_INIT 8'b11111001
-`define ADDER_U_INIT 8'b11111000
-`define WORK_MODE 8'b11110111
-
-// working methods
-`define LIF2_MODE 8'b0001
-`define LIF4_MODE 8'b0010
-`define LIF8_MODE 8'b0011
-`define LIF24_MODE 8'b0100
-`define IZHI_MODE 8'b0101
-`define QUAD_MODE 8'b0110
-
-// controller status
-`define MODE_SELECT 2'b00
-`define MODE_BUFFER 2'b01
-`define WORK_MODE_SELECT 2'b10
-
-// buffer modes
-`define BUFFER_IDLE 2'b00
-`define BUFFER_ADDRESS 2'b01
-`define BUFFER_VALUE 2'b10
-
-// buffer status
-`define ADDRESS_DONE 2'b01
-`define VALUE_DONE 2'b11
-
-// reset modes
-`define NO_RESET 2'b01
-`define RESET_ZERO 2'b10
-`define RESET_VTD 2'b11`timescale 1ns/1ps
-
-module multiplier_32bit (
-    input wire clk,
-    input wire rst,
-    input wire start,
-    input wire signed [31:0] A,
-    input wire signed [31:0] B,
-    output reg signed [63:0] result,
-    output reg done
-);
-
-    reg [4:0] count;
-    reg signed [63:0] acc;
-    reg signed [63:0] acc_next;
-    reg signed [63:0] multiplicand;
-    reg [32:0] multiplier;
-    reg running, prev_start;
-
-    always @(posedge clk) begin
-        if (rst) begin
-            result <= 0;
-            acc <= 0;
-            acc_next <= 0;
-            multiplicand <= 0;
-            multiplier <= 0;
-            count <= 0;
-            done <= 0;
-            running <= 0;
-            prev_start <= 0;
-        end else begin
-            prev_start <= start;
-            if (start && !prev_start && !running) begin
-                multiplicand <= { {32{A[31]}}, A };
-                multiplier <= { B, 1'b0 };  // 33 bits
-                acc <= 0;
-                acc_next <= 0;
-                count <= 0;
-                done <= 0;
-                running <= 1;
-            end else if (running) begin
-                // Compute acc_next (accumulator after add/sub)
-                case (multiplier[2:0])
-                    3'b000, 3'b111: acc <= acc;
-                    3'b001, 3'b010: acc <= acc + multiplicand;
-                    3'b011:         acc <= acc + (multiplicand << 1);
-                    3'b100:         acc <= acc - (multiplicand << 1);
-                    3'b101, 3'b110: acc <= acc - multiplicand;
-                    default:        acc <= acc; // default case
-                endcase
-
-                // Shift after updating acc
-                multiplicand <= multiplicand << 2;
-                multiplier <= { {2{multiplier[32]}}, multiplier[32:2] };
-                
-                count <= count + 1;
-
-                if (count == 15) begin
-                    result <= acc;
-                    done <= 1;
-                    running <= 0;
-                end
-            end else begin
-                done <= 0;
-            end
-        end
-    end
-endmodule
-`timescale 1ns/100ps
-
-module shifter_32bit (
-    input wire clk,
-    input wire rst,
-    input wire start,
-    input wire [31:0] data_in,
-    input wire [4:0] shift_amount,  // Supports shifting up to 31 bits
-    input wire [1:0] mode,          // 00: Logical Left, 01: Logical Right, 10: Arithmetic Right
-    output reg [31:0] data_out,
-    output reg done
-);
-
-    reg [31:0] shift_reg;
-    reg [4:0] count;
-    reg running, prev_start;
-
-    always @(posedge clk) begin
-        prev_start <= start;
-    end
-
-    always @(posedge clk) begin
-        if (rst) begin
-            shift_reg <= 0;
-            count <= 0;
-            running <= 0;
-            done <= 0;
-            data_out <= 0;
-        end else if (start && !running && !prev_start) begin
-            shift_reg <= data_in;
-            count <= shift_amount;
-            running <= 1;
-            done <= 0;
-            data_out <= 0;
-        end else if (running) begin
-            if (count > 0) begin
-                case (mode)
-                    2'b00: shift_reg <= shift_reg << 1;  // Logical Left Shift
-                    2'b01: shift_reg <= shift_reg >> 1;  // Logical Right Shift
-                    2'b10: shift_reg <= shift_reg >>> 1; // Arithmetic Right Shift
-                    default: shift_reg <= shift_reg; // No operation
-                endcase
-                count <= count - 1;
-            end else begin
-                data_out <= shift_reg;
-                done <= 1;
-                running <= 0;
-            end
-        end
-    end
-
-endmodule
-`timescale 1ns/100ps
-
-module potential_decay(
-    input wire clk,
-    input wire rst,
-    input wire load,
-    input wire time_step,
-    input wire rst_potential,
-    input wire [2:0] mode,
-    input wire [31:0] new_potential,
-    output reg [63:0] output_potential_decay
-);
-    
-    reg [63:0] membrane_potential;
-    wire v_squared_done;
-    wire izi2_done;
-    wire [63:0] v_squared;
-    wire [63:0] izi_first_term, temp_izi_first;
-    wire [63:0] izi_second_term;
-    reg start;
-    reg prev_time_step;
-
-    multiplier_32bit v_squared_mul(
-        .clk(clk),
-        .rst(rst),
-        .start(start),
-        .A(membrane_potential[31:0]),
-        .B(membrane_potential[31:0]),
-        .result(v_squared),
-        .done(v_squared_done)
-    );
-
-    assign temp_izi_first = {v_squared[61:0], 2'b00} + v_squared; // v_squared * 4 + v_squared = v_squared * 5
-    assign izi_first_term = {{7{temp_izi_first[63]}}, temp_izi_first[63:7]}; // Shift right by 7 bits to get the first term of Izhikevich model = v_squared * 5 / 128 = v_squared * 0.0390625 ~ 0.04
-
-    multiplier_32bit izi2(
-        .clk(clk),
-        .rst(rst),
-        .start(start),
-        .A(membrane_potential[31:0]),
-        .B(32'h0006),
-        .result(izi_second_term),
-        .done(izi2_done)
-    ); // v * 6 = 6v
-
-    always @(posedge clk) begin
-        if (rst) begin
-            start <= 0;
-        end else if (load) begin
-            if(mode == `IZHI || mode == `QUAD) begin
-                start <= 1;
-            end
-        end else begin
-            start <= 0;
-        end
-    end
-
-    always @(posedge clk) begin
-        prev_time_step <= time_step;
-        if (rst) begin
-            output_potential_decay <= 0;
-        end else if (time_step && !prev_time_step) begin
-            if (mode == `INIT) begin
-                // Do nothing
-            end else if (mode == `LIF2) begin
-                output_potential_decay <= {{1{membrane_potential[63]}}, membrane_potential[63:1]};
-            end else if (mode == `LIF4) begin
-                output_potential_decay <= {{2{membrane_potential[63]}}, membrane_potential[63:2]};
-            end else if (mode == `LIF8) begin
-                output_potential_decay <= {{3{membrane_potential[63]}}, membrane_potential[63:3]};
-            end else if (mode == `LIF24) begin
-                output_potential_decay <= {{1{membrane_potential[63]}}, membrane_potential[63:1]} + {{2{membrane_potential[63]}}, membrane_potential[63:2]};
-            end else if (mode == `IZHI || mode == `QUAD) begin
-                output_potential_decay <= membrane_potential;
-            end else if(mode == `IDLE) begin
-                // do nothing
-            end
-        end
-    end
-
-    always @(posedge clk) begin
-        if (rst || rst_potential) begin
-            membrane_potential <= 0;
-        end else if(mode == `IZHI) begin
-            if(v_squared_done & izi2_done) begin
-                membrane_potential <= izi_first_term - izi_second_term + 32'h008C0000; // 0.04*v^2 - 6v + 140 
-            end
-        end else if(mode == `QUAD) begin
-            if(v_squared_done) begin
-                membrane_potential <= v_squared;
-            end
-        end
-
-        if (load) begin
-            membrane_potential <= {{32{new_potential[31]}}, new_potential};
-        end
-    end
-
-endmodule
-`timescale 1ns/100ps
-
-module potential_adder (
-    input wire clk,
-    input wire rst,        
-    input wire time_step,      
-    input wire [31:0] input_weight, 
-    input wire [63:0] decayed_potential,
-    input wire [1:0] model,
-    input wire [2:0] init_mode,
-    input wire load,
-    
-    output reg [31:0] final_potential, 
-    output reg done,
-    output reg spike
-);
-
-    // Common Signals
-    wire signed [63:0] weight_added;
-    reg signed [31:0] u;
-
-    // Internal Signals for Izhikevich Model
-    wire signed [63:0] bv, a_bv_u, bv_u, a_bv_u_u;
-    reg signed [31:0] a, b, c, d, v_threshold;
-    
-    reg bv_start, abv_start;
-    wire bv_done, abv_done;
-    
-    reg [1:0] adder_state;
-
-    reg prev_time_step;
-
-    multiplier_32bit multIzhiBV (
-        .clk(clk),
-        .rst(rst),
-        .start(bv_start),
-        .A(b),
-        .B(decayed_potential[47:16]), // decayed_potential / 65536 = decayed_potential * 2^(-16)
-        .result(bv),
-        .done(bv_done)
-    );
-
-    multiplier_32bit multIzhiaBVu (
-        .clk(clk),
-        .rst(rst),
-        .start(abv_start),
-        .A(a),
-        .B(bv_u[47:16]), // bv_u / 65536 = bv_u * 2^(-16)
-        .result(a_bv_u),
-        .done(abv_done)
-    );
-
-    assign bv_u = (bv << 16) - {{32{u[31]}}, u}; // bv_u = bv * 65536 - u
-    assign a_bv_u_u = -(a_bv_u << 16) + {{32{u[31]}},u};
-
-    always @(posedge clk) begin
-        prev_time_step <= time_step;
-        if(rst) begin
-            bv_start <= 0;
-            abv_start <= 0;
-            adder_state <= 0;
-            prev_time_step <= 0;
-        end else if (time_step && !prev_time_step) begin
-            if (adder_state == 0) begin
-                if (model == `IZHI_AD) begin
-                    bv_start <= 1;
-                    abv_start <= 0;
-                    adder_state <= 1;
-                end else begin
-                    bv_start <= 0;
-                    abv_start <= 0;
-                    adder_state <= 2;
-                end
-            end
-        end else if (bv_done) begin
-            bv_start <= 0;
-            abv_start <= 1;
-        end else if (abv_done) begin
-            bv_start <= 0;
-            abv_start <= 0;
-            adder_state <= 2;
-        end else if (adder_state == 2) begin
-            bv_start <= 0;
-            abv_start <= 0;
-            adder_state <= 0;
-        end 
-    end
-
-    always @(posedge clk) begin
-        if (rst) begin
-            a <= 0;
-            b <= 0;
-            c <= 0;
-            d <= 0;
-            v_threshold <= 0;
-            u <= 0;
-        end else if (load) begin
-            if (init_mode == `A) begin
-                a <= input_weight;
-            end else if (init_mode == `B) begin
-                b <= input_weight;
-            end else if (init_mode == `C) begin
-                c <= input_weight;
-            end else if (init_mode == `D) begin
-                d <= input_weight;
-            end else if (init_mode == `VT) begin
-                v_threshold <= input_weight;
-            end else if (init_mode == `U) begin
-                u <= input_weight;
-            end
-        end else if (init_mode == `DEFAULT) begin
-            if (adder_state == 2 && model == `IZHI_AD) begin
-                u <= (weight_added > v_threshold) ? u + d : a_bv_u_u; // u = u + d if spike, else u = a * bv_u + u
-            end
-        end
-    end
-
-    assign weight_added = model == `IZHI_AD ? 
-        {{32{input_weight[31]}}, input_weight} + decayed_potential - {{32{u[31]}}, u} // v^2 + 6 * v + 140 - u + I
-        : {{32{input_weight[31]}}, input_weight} + decayed_potential; // LIF and QIF
-
-    always @(posedge clk) begin
-        if (rst) begin
-            final_potential <= 0;
-            spike <= 0;
-            done <= 0;
-        end else if(adder_state == 2) begin
-            if (model == `IZHI_AD) begin
-                spike <= (weight_added > v_threshold);
-                final_potential <= (weight_added > v_threshold) ? c : weight_added[31:0];
-            end else begin // LIF and QIF
-                spike <= (weight_added > v_threshold);
-                final_potential <= (weight_added > v_threshold) ? 0 : weight_added;
-            end
-            done <= 1;
-        end else begin
-            done <= 0;
-            spike <= 0;
-        end
-    end
-endmodule
-
-// IZHIKEVICH MODEL
-// Vt+1 = Vt + (0.04 Vt^2 + 5Vt - u + I) * dt
-// dt = 1 timestep
-// Vt+1 = Vt + 0.04 Vt^2 + 5Vt - u + I
-// Vt+1 = 0.04 * Vt^2 + 6 * Vt - u + I
-
-// u+1 = u + a * (b * Vt - u)
-`timescale 1ns/100ps
-
-module accumulator (
-    input  clk,        // System clock
-    input  rst,        // Reset signal
-    input  time_step,  // Time step pulse (sync signal)
-    input  load,       // Load signal for setting weights
-    input  [31:0] weight_in, // Input weight for loading
-    output reg [31:0] accumulated_out // Output accumulated weight (32-bit)
-);
-
-    reg [31:0] accumulated_reg;     // 32-bit accumulation register
-    reg prev_time_step_val;                     
-
-    always @(posedge clk) begin
-        if(rst) begin
-            accumulated_reg <= 32'b0;
-        end else begin
-            if(time_step && !prev_time_step_val) begin
-                accumulated_reg <= 0;
-            end
-            if (load) begin
-                accumulated_reg <= accumulated_reg + weight_in;
-            end
-        end
-    end
-
-    always @(posedge clk) begin
-        prev_time_step_val <= time_step;
-        if(rst) begin
-            accumulated_out <= 32'b0;
-            prev_time_step_val <= 0;
-        end else if(time_step && !prev_time_step_val) begin
-            accumulated_out <= accumulated_reg; // Output accumulated weight
-        end
-    end
-
-endmodule
-`timescale 1ns/100ps
-
-// Controller Working methodology
-// 1. The controller is in the `MODE_SELECT` state, waiting for a command to be loaded.
-// 2. When a command is received, the controller checks if it is a `WORK_MODE` or any other command.
-// 3. If it is a `WORK_MODE`, the controller sets the all three components for appropriate working mode.
-// 4. If it is any other command, the controller sets the init modes as per the command and sets the `buffer_mode` to `BUFFER_ADDRESS` or `BUFFER_VALUE` accordingly.
-// 5. The controller then enters the `MODE_BUFFER` state, where it waits for the data to be loaded into the buffer.
-// 6. Once the buffer is filled, it processes the data based on the `buffer_mode` and sets the `address` and `value` accordingly.
-// 7. Finally, the controller returns to the `MODE_SELECT` state, ready for the next command.
-// 8. The controller also handles the `END_PACKET` command, to set load signal to give signal to register to load the data.
-
-
-
-module controller(
-    input wire load_data,
-    input wire [7:0] data,
-    input wire clk, rst,
-    output reg load,
-    output reg [31:0] value,
-    output reg [9:0] address,
-    output reg [2:0] decay_mode,
-    output reg [2:0] init_mode_adder,
-    output reg [1:0] adder_model,
-    output reg [1:0] reset_mode
-);
-
-    reg [1:0] controller_status;
-    reg [7:0] buffer [2:0];
-    reg [1:0] buffer_status;
-    reg [1:0] buffer_mode;
-    reg data_ready;
-
-    wire [1:0] reset_mode_data;
-    wire [3:0] work_mode_data;
-    assign reset_mode_data = data[7:6];
-    assign work_mode_data = data[3:0];
-
-    always @(posedge clk) begin
-        if (rst) begin
-            load <= 0;
-            address <= 0;
-            value <= 0;
-            decay_mode <= `IDLE;
-            adder_model <= `NONE;
-            init_mode_adder <= `IDLE;
-            controller_status <= `MODE_SELECT;
-            buffer[0] <= 0;
-            buffer[1] <= 0;
-            buffer[2] <= 0;
-            buffer_status <= 0;
-            buffer_mode <= `BUFFER_IDLE;
-            reset_mode <= `NO_RESET;
-        end else if (load_data) begin
-            if (controller_status == `MODE_SELECT) begin
-                if(data == `END_PACKET) begin
-                    load <= 1;
-                    controller_status <= `MODE_SELECT;
-                end else begin
-                    load <= 0;
-                    address <= 0;
-                    value <= 0;
-                    if (data == `WORK_MODE) begin
-                        controller_status <= `WORK_MODE_SELECT;
-                    end else begin
-                        controller_status <= `MODE_BUFFER;
-                        if (data == `DECAY_INIT) begin
-                            decay_mode <= `INIT;
-                            adder_model <= `NONE;
-                            init_mode_adder <= `IDLE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_A_INIT) begin
-                            init_mode_adder <= `A;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_B_INIT) begin
-                            init_mode_adder <= `B;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_C_INIT) begin
-                            init_mode_adder <= `C;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_D_INIT) begin
-                            init_mode_adder <= `D;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_VT_INIT) begin
-                            init_mode_adder <= `VT;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end else if (data == `ADDER_U_INIT) begin
-                            init_mode_adder <= `U;
-                            decay_mode <= `IDLE;
-                            adder_model <= `NONE;
-                            buffer_mode <= `BUFFER_VALUE;
-                        end 
-                    end
-                end
-            end else if (controller_status == `MODE_BUFFER) begin
-                buffer[buffer_status] <= data;
-                buffer_status <= buffer_status + 1;
-                if (buffer_mode == `BUFFER_ADDRESS) begin
-                    if (buffer_status == `ADDRESS_DONE) begin
-                        address <= {data[1:0], buffer[0][7:0]};
-                        buffer_mode <= `BUFFER_VALUE;
-                        buffer_status <= 0;
-                    end
-                end else if (buffer_mode == `BUFFER_VALUE) begin
-                    if(buffer_status == `VALUE_DONE) begin
-                        value <= {data, buffer[2], buffer[1], buffer[0]};
-                        buffer_mode <= `BUFFER_IDLE;
-                        controller_status <= `MODE_SELECT;
-                        buffer_status <= 0;
-                    end
-                end
-            end else if (controller_status == `WORK_MODE_SELECT) begin
-                init_mode_adder <= `DEFAULT;
-                if (work_mode_data == `LIF2_MODE) begin
-                    decay_mode <= `LIF2;
-                    adder_model <= `LIF;
-                end else if (work_mode_data == `LIF4_MODE) begin
-                    decay_mode <= `LIF4;
-                    adder_model <= `LIF;
-                end else if (work_mode_data == `LIF8_MODE) begin
-                    decay_mode <= `LIF8;
-                    adder_model <= `LIF;
-                end else if (work_mode_data == `LIF24_MODE) begin
-                    decay_mode <= `LIF24;
-                    adder_model <= `LIF;
-                end else if (work_mode_data == `IZHI_MODE) begin
-                    decay_mode <= `IZHI;
-                    adder_model <= `IZHI_AD;
-                end else if (work_mode_data == `QUAD_MODE) begin
-                    decay_mode <= `QUAD;
-                    adder_model <= `QIF;
-                end 
-                reset_mode <= reset_mode_data;
-            end
-        end else begin
-            load <= 0;
-        end
-    end
-
-endmodule`timescale 1ns/100ps
-
-`ifdef NEURON_INCLUDE
-
-`else
-`endif
-
-// Data input method
-// 1. Load the data into the neuron module using the load_data signal
-// 2. The data is 8 bits wide and can be used to set the address, value, or mode
-// 3. The data is loaded into the appropriate register based on the current state of the controller
-// 4. The controller will set the load signal to indicate that the data is ready to be processed
-// 5. The data is then processed by the appropriate module (accumulator, potential decay, or adder) based on the current state of the controller
-// 6. The output of the module is then used to update the state of the neuron module
-
-// data order
-// first flit will be mode selection
-// second flit will be address lower half or value lower half
-// third flit will be address upper half or value second part
-// fourth flit will be value third part
-// fifth flit will be value upper part
-// sixth flit will be end of packet
-
-// if we set work mode first flit will be `WORK_MODE`
-// second flit will be work mode 
-
-// structure of the data packet 
-// 1. `DECAY_INIT` <DECAY_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 2. `ADDER_A_INIT` <ADDER_A_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 3. `ADDER_B_INIT` <ADDER_B_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 4. `ADDER_C_INIT` <ADDER_C_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 5. `ADDER_D_INIT` <ADDER_D_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 6. `ADDER_VT_INIT` <ADDER_VT_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 7. `ADDER_U_INIT` <ADDER_U_INIT><value lower part><value second part><value third part><value upper part><END_PACKET>
-// 8. `WORK_MODE` <WORK_MODE><work mode>
-
-module neuron (
-    input wire clk, rst, time_step, chip_mode,
-    input wire [7:0] data,
-    input wire load_data,
-    input wire [31:0] neuron_weight_in,
-    input wire rst_potential,
-    output wire spike,
-    output wire done
-);
-    wire load;
-    wire [9:0] address;
-    wire [31:0] value;
-    wire [2:0] decay_mode;
-    wire [1:0] adder_model;
-    wire [2:0] init_mode_adder;
-    wire neuron_mode;
-
-    wire [31:0] new_potential, final_potential;
-    wire [63:0] output_potential_decay;
-    wire [31:0] accumulated_out;
-    wire [31:0] input_weight; 
-    wire [63:0] decayed_potential;
-    wire acc_load, adder_load, adder_done, decay_load;
-    wire [9:0] src_addr;
-    wire [31:0] weight_in;
-
-    controller controller (
-        .load_data(load_data),
-        .data(data),
-        .clk(clk),
-        .rst(rst),
-        .load(load),
-        .value(value),
-        .address(address),
-        .decay_mode(decay_mode),
-        .init_mode_adder(init_mode_adder),
-        .adder_model(adder_model)
-    );
-
-    accumulator acc (
-        .clk(clk),
-        .rst(rst),
-        .time_step(time_step),
-        .load(acc_load),
-        .weight_in(weight_in),
-        .accumulated_out(accumulated_out)
-    );
-
-    potential_decay decay (
-        .clk(clk),
-        .rst(rst),
-        .load(decay_load),
-        .time_step(time_step),
-        .rst_potential(rst_potential),
-        .mode(decay_mode),
-        .new_potential(new_potential),
-        .output_potential_decay(output_potential_decay)
-    );
-
-    potential_adder adder (
-        .clk(clk),
-        .rst(rst),
-        .time_step(time_step),
-        .load(adder_load),
-        .input_weight(input_weight),
-        .decayed_potential(decayed_potential),
-        .model(adder_model),
-        .init_mode(init_mode_adder),
-        .final_potential(final_potential),
-        .done(adder_done),
-        .spike(spike)
-    );
-
-    assign acc_load = chip_mode ? 0 : load_data;
-    assign weight_in = neuron_weight_in;
-
-    assign decay_load = (decay_mode == `INIT) ? load : chip_mode ? 0 : adder_done;
-    assign new_potential = (decay_mode == `INIT) ? value : chip_mode ? 0 : final_potential;
-
-    assign adder_load = (init_mode_adder == `DEFAULT) ? 0 : (init_mode_adder == `IDLE) ? 0 : load;
-    assign input_weight = (init_mode_adder == `DEFAULT) ? accumulated_out : (init_mode_adder == `IDLE) ? 0 : value;
-    assign decayed_potential = output_potential_decay;
-
-    assign done = adder_done;
-
-endmodule
 `endif
 
 module neuron_cluster #(
@@ -1711,7 +1000,7 @@ module neuron_cluster #(
 );
 
     // ================ Internal Wires ================
-    wire internal_clk;
+    wire cluster_en_sig;
     wire [neurons_per_cluster-1:0] spikes;
     wire spikes_done;
     wire incoming_forwarder_done;
@@ -1737,7 +1026,7 @@ module neuron_cluster #(
         .rst(rst),
         .load_data(load_data),
         .data(data),
-        .internal_clk(internal_clk),
+        .cluster_en_out(cluster_en_sig),
         .chip_mode(chip_mode),
         .neuron_id(neuron_id),
         .neuron_data(neuron_data),
@@ -1751,7 +1040,8 @@ module neuron_cluster #(
     neuron_layer #(
         .neuron_bank_size(neurons_per_cluster)
     ) neuron_layer_inst (
-        .clk(internal_clk),
+        .clk(clk),
+        .cluster_en(cluster_en_sig),
         .rst(rst),
         .time_step(time_step),
         .chip_mode(chip_mode),
@@ -1769,7 +1059,8 @@ module neuron_cluster #(
         .max_weight_table_rows(max_weight_table_rows),
         .weight_address_buffer_depth(8)
     ) incoming_forwarder (
-        .clk(internal_clk),
+        .clk(clk),
+        .enable(cluster_en_sig),
         .rst(rst),
         .packet(packet_in),
         .address_buffer_count(address_buffer_count),
@@ -1793,7 +1084,8 @@ module neuron_cluster #(
         .packet_width(packet_width),
         .cluster_id(cluster_id)
     ) outgoing_enc (
-        .clk(internal_clk),
+        .clk(clk),
+        .enable(cluster_en_sig),
         .rst(rst),
         .spikes_done(spikes_done),
         .fifo_full(fifo_full),
@@ -1805,8 +1097,20 @@ module neuron_cluster #(
 
     assign layer_load_data = chip_mode ? neuron_load_data : load_weight_in;
 
-    assign cluster_done = incoming_forwarder_done & outgoing_enc_done & spikes_done;
+    // Uninitialized clusters (cluster_en_sig=0) report done=1 immediately.
+    // Without this, outgoing_enc_done is stuck at 0 (prev_spikes_done never
+    // updates when enable=0), which blocks accelerator_done for any
+    // cluster_group_count that includes uninitialized groups.
+    assign cluster_done = cluster_en_sig
+        ? (incoming_forwarder_done & outgoing_enc_done & spikes_done)
+        : 1'b1;
+
+    // always @(posedge clk) begin
+    //     $display("[%0t] Cluster %b: cluster_en=%b, spikes_done=%b, incoming_forwarder_done=%b, outgoing_enc_done=%b, cluster_done=%b", 
+    //         $time, cluster_id, cluster_en_sig, spikes_done, incoming_forwarder_done, outgoing_enc_done, cluster_done);
+    // end
 endmodule
+
 `ifdef SPIKE_FORWARDER
 `else
 `endif
@@ -1857,20 +1161,20 @@ module spike_forwarder
     wire [$clog2(fifo_depth):0] fifo_count_out [num_ports-1:0];
 
     // internal regs
-    reg [num_ports:0] forwarding_map [num_ports:0];
-    reg signed [$clog2(num_ports)+1:0] store_selected_port;
-    reg signed [$clog2(num_ports)+1:0] forwarded_port;
-    reg [1:0] inflight_count [num_ports:0];
+    (* keep = "true" *) reg [num_ports:0] forwarding_map [num_ports:0];
+    (* keep = "true" *) reg signed [$clog2(num_ports)+1:0] store_selected_port;
+    (* keep = "true" *) reg signed [$clog2(num_ports)+1:0] forwarded_port;
+    (* keep = "true" *) reg [1:0] inflight_count [num_ports:0];
     
     // FIXED: Add registered version of inflight_count to break combinational loop
-    reg [1:0] inflight_count_reg [num_ports:0];
+    (* keep = "true" *) reg [1:0] inflight_count_reg [num_ports:0];
 
     wire [num_ports:0] fifo_space_available;
     wire [num_ports:0] eligible;
     wire [num_ports:0] selected_port;
 
     // FIXED: Add consistent selected port index
-    wire signed [$clog2(num_ports):0] current_selected_port_index;
+    wire signed [$clog2(num_ports+1):0] current_selected_port_index;
 
     wire [num_ports:0] zero_inflight_count;
     wire zero_inflight;
@@ -1897,14 +1201,14 @@ module spike_forwarder
     integer debug_cycle_count = 0;
     
     // Previous values for change detection
-    reg [1:0] prev_inflight_count [num_ports:0];
-    reg [num_ports:0] prev_zero_inflight_count;
-    reg prev_zero_inflight;
-    reg [num_ports:0] prev_selected_port;
-    reg [num_ports:0] prev_eligible;
-    reg prev_done;
-    reg signed [$clog2(num_ports):0] prev_store_selected_port;
-    reg signed [$clog2(num_ports):0] prev_forwarded_port;
+    (* keep = "true" *) reg [1:0] prev_inflight_count [num_ports:0];
+    (* keep = "true" *) reg [num_ports:0] prev_zero_inflight_count;
+    (* keep = "true" *) reg prev_zero_inflight;
+    (* keep = "true" *) reg [num_ports:0] prev_selected_port;
+    (* keep = "true" *) reg [num_ports:0] prev_eligible;
+    (* keep = "true" *) reg prev_done;
+    (* keep = "true" *) reg signed [$clog2(num_ports+1):0] prev_store_selected_port;
+    (* keep = "true" *) reg signed [$clog2(num_ports+1):0] prev_forwarded_port;
 
     // FIFO instances
     genvar i;
@@ -2365,12 +1669,12 @@ module init_router #(
     input wire ready_data,
     output reg [FLIT_SIZE-1:0] data
 );
-    reg [FLIT_SIZE-1:0] packet_counter;
-    reg routing_done;
-    reg send_done;
-    reg count_done;
-    reg this_router;
-    reg from_top;
+    (* keep = "true" *) reg [FLIT_SIZE-1:0] packet_counter;
+    (* keep = "true" *) reg routing_done;
+    (* keep = "true" *) reg send_done;
+    (* keep = "true" *) reg count_done;
+    (* keep = "true" *) reg this_router;
+    (* keep = "true" *) reg from_top;
 
 
     // State machine for routing
@@ -2390,13 +1694,14 @@ module init_router #(
     reg [2:0] pre_state;
 
     // Routing registers
-    reg [FLIT_SIZE-1:0] current_flit;
-    reg [FLIT_SIZE-1:0] header_flit;
-    reg [PORT_BITS-1:0] port_select;
-    reg [PORT_BITS-1:0] input_port;
+    (* keep = "true" *) reg [FLIT_SIZE-1:0] current_flit;
+    (* keep = "true" *) reg [FLIT_SIZE-1:0] header_flit;
+    (* keep = "true" *) reg [PORT_BITS-1:0] port_select;
+    (* keep = "true" *) reg [PORT_BITS-1:0] input_port;
 
     integer i;
     always @(*) begin
+        input_port = 0;
         for (i = 0; i < PORTS; i = i + 1) begin
             if (load_data_lower_in[i]) begin
                 input_port = i;
@@ -2406,17 +1711,15 @@ module init_router #(
 
     // Next state logic
     always @(*) begin
+        next_state = state; // default: hold state (prevents latch)
         case (state)
             IDLE: begin
                 if (load_data_top_in) begin
                     next_state = FIRST_FLIT;
-                    from_top = 1;
                 end else if (|load_data_lower_in) begin
                     next_state = FIRST_FLIT;
-                    from_top = 0;
                 end else begin
                     next_state = IDLE;
-                    from_top = 0;
                 end
             end
 
@@ -2469,6 +1772,9 @@ module init_router #(
                                 next_state = IDLE;
                             end
                         end
+                        IDLE:       next_state = IDLE;
+                        FIRST_FLIT: next_state = IDLE;
+                        default:    next_state = IDLE;
                     endcase
                 end else begin
                     next_state = SEND;
@@ -2481,9 +1787,28 @@ module init_router #(
         endcase
     end
 
-    always @(posedge clk or posedge rst) begin
+    always @(posedge clk) begin
         if (rst) begin
             state <= IDLE;
+            pre_state <= IDLE;
+            packet_counter <= 0;
+            routing_done <= 0;
+            send_done <= 0;
+            count_done <= 0;
+            this_router <= 0;
+            from_top <= 0;
+            ready_data_top_in <= 1;
+            load_data_top_out <= 0;
+            data_top_out <= 0;
+            data_out_done <= 0;
+            ready_data_lower_in <= {PORTS{1'b1}};
+            load_data_lower_out <= {PORTS{1'b0}};
+            data_lower_out <= {PORTS{8'b0}};
+            load_data <= 0;
+            data <= 0;
+            current_flit <= 0;
+            header_flit <= 0;
+            port_select <= 0;
         end else begin
             pre_state <= state;
             state <= next_state;
@@ -2507,14 +1832,17 @@ module init_router #(
                     count_done <= 0;
                     send_done <= 0;
                     data_out_done <= 0;
+                    from_top <= 0;
                 end
 
                 FIRST_FLIT: begin
                     if (load_data_top_in) begin
+                        from_top <= 1;
                         ready_data_top_in <= 0; 
                         header_flit <= data_top_in;
                         current_flit <= data_top_in;
                     end else if (|load_data_lower_in) begin
+                        from_top <= 0;
                         ready_data_lower_in[input_port] <= 0;
                         header_flit <= data_lower_in[input_port*FLIT_SIZE +: FLIT_SIZE];
                         current_flit <= data_lower_in[input_port*FLIT_SIZE +: FLIT_SIZE];
@@ -2631,6 +1959,28 @@ module init_router #(
                         end
                     end
                 end
+
+                default: begin
+                    // Safe idle defaults to avoid latches on unexpected state
+                    packet_counter       <= 0;
+                    routing_done         <= 0;
+                    ready_data_top_in    <= 1;
+                    load_data_top_out    <= 0;
+                    data_top_out         <= 0;
+                    ready_data_lower_in  <= {PORTS{1'b1}};
+                    load_data_lower_out  <= {PORTS{1'b0}};
+                    load_data            <= 0;
+                    data_lower_out       <= {PORTS{8'b0}};
+                    data                 <= 0;
+                    current_flit         <= 0;
+                    header_flit          <= 0;
+                    port_select          <= 0;
+                    this_router          <= 0;
+                    count_done           <= 0;
+                    send_done            <= 0;
+                    data_out_done        <= 0;
+                    from_top             <= 0;
+                end
             endcase
         end
     end
@@ -2648,10 +1998,10 @@ module self_data_mng (
     output reg load_data_out_resolver
 );
 
-    reg [1:0] state;
-    reg [7:0] count;
-    reg [7:0] counter;
-    reg port_selected;
+    (* keep = "true" *) reg [1:0] state;
+    (* keep = "true" *) reg [7:0] count;
+    (* keep = "true" *) reg [7:0] counter;
+    (* keep = "true" *) reg port_selected;
 
     always @(posedge clk) begin
         if (rst) begin
@@ -2879,38 +2229,22 @@ module sram_1024b_2048_1rw_freepdk45_sram_1024x2048_8h(
 
   reg [DATA_WIDTH-1:0]    mem [0:RAM_DEPTH-1];
 
-  reg  csb0_reg;
-  reg  web0_reg;
-  reg [ADDR_WIDTH-1:0]  addr0_reg;
-  reg [DATA_WIDTH-1:0]  din0_reg;
   reg [DATA_WIDTH-1:0]  dout0;
 
-  // All inputs are registers
-  always @(posedge clk0)
-  begin
-    csb0_reg = csb0;
-    web0_reg = web0;
-    addr0_reg = addr0;
-    din0_reg = din0;
-    #(T_HOLD) dout0 = 128'bx;
-  end
-
-
-  // Memory Write Block Port 0
-  // Write Operation : When web0 = 0, csb0 = 0
-  always @ (negedge clk0)
-  begin : MEM_WRITE0
-    if ( !csb0_reg && !web0_reg ) begin
-        mem[addr0_reg][127:0] = din0_reg[127:0];
+  // Fully synchronous single-clock SRAM model (FPGA-optimized).
+  // All operations on posedge clk0 allow Vivado to infer RAMB36E1
+  // with merged output registers, fixing the half-cycle timing path
+  // and eliminating SYNTH-6 warnings.
+  always @(posedge clk0) begin
+    if (csb0 == 1'b0) begin
+      if (web0 == 1'b0) begin
+        // Write Operation : When web0 = 0, csb0 = 0
+        mem[addr0] <= din0;
+      end else begin
+        // Read Operation : When web0 = 1, csb0 = 0
+        dout0 <= mem[addr0];
+      end
     end
-  end
-
-  // Memory Read Block Port 0
-  // Read Operation : When web0 = 1, csb0 = 0
-  always @ (negedge clk0)
-  begin : MEM_READ0
-    if (!csb0_reg && web0_reg)
-       dout0 <= #(DELAY) mem[addr0_reg];
   end
 
 endmodule
@@ -2951,9 +2285,11 @@ module weight_resolver #(
     wire [3:0] selected_buffer;
     reg [3:0] store_selected_buffer;
     reg [3:0] store_selected_buffer_d1;
+    reg [3:0] store_selected_buffer_d2;
 
     wire [$clog2(max_weight_rows)-1:0] weight_addr_in_mem;
     wire [32*neurons_per_cluster-1:0] weight_out_mem;
+    reg [32*neurons_per_cluster-1:0] weight_out_mem_reg;
 
     // SRAM control signals (active-low)
     wire sram_csb0;
@@ -3018,13 +2354,13 @@ module weight_resolver #(
 
     assign weight_addr_in_mem = chip_mode ? weight_addr_init : |store_selected_buffer ? buffer_addr_out[onehot_to_index(store_selected_buffer)] : 0;
 
-    assign weight_resolver_done = ~|selected_buffer && ~|store_selected_buffer && ~|store_selected_buffer_d1;
+    assign weight_resolver_done = ~|selected_buffer && ~|store_selected_buffer && ~|store_selected_buffer_d1 && ~|store_selected_buffer_d2;
 
    generate
         for (i = 0; i < 4; i = i + 1) begin : output_gen
             assign weight_out[i * 32 * neurons_per_cluster +: 32 * neurons_per_cluster] =
-                (store_selected_buffer_d1[i]) ? weight_out_mem : {32 * neurons_per_cluster{1'b0}};
-            assign load_weight_out[i] = store_selected_buffer_d1[i];
+                (store_selected_buffer_d2[i]) ? weight_out_mem_reg : {32 * neurons_per_cluster{1'b0}};
+            assign load_weight_out[i] = store_selected_buffer_d2[i];
         end
     endgenerate
 
@@ -3033,6 +2369,7 @@ module weight_resolver #(
             weight_in_mem <= 0;
             store_selected_buffer <= 4'b0;
             store_selected_buffer_d1 <= 4'b0;
+            store_selected_buffer_d2 <= 4'b0;
             state <= 0;
             load_weight_mem <= 0;
             weight_flit_counter <= 0;
@@ -3074,6 +2411,8 @@ module weight_resolver #(
         end else begin
             store_selected_buffer <= selected_buffer;
             store_selected_buffer_d1 <= store_selected_buffer;
+            store_selected_buffer_d2 <= store_selected_buffer_d1;
+            weight_out_mem_reg <= weight_out_mem;
             load_weight_mem <= 0;
         end
     end
@@ -3087,7 +2426,6 @@ endmodule
     `define SPIKE_FORWARDER
     `define WEIGHT_RES
 
-    // `include "../neuron_integer/neuron_int_lif/utils/multiplier_32bit.v"
 
 
 
@@ -3176,20 +2514,57 @@ module neuron_accelerator #(
 
     // done signals
     wire [7:0] cluster_4_done;
-    wire all_clusters_done;
     wire [7:0] forwarder_4_done;
-    wire all_forwarders_done;
     wire forwarder_8_done;
     wire [7:0] weight_resolver_done;
-    wire resolvers_done;
 
     wire [7:0] done_mask = (8'b11111111 << cluster_group_count);  // Mask for done signals
 
-    // signal gen
-    assign all_clusters_done = &(cluster_4_done | done_mask);
-    assign all_forwarders_done = &(forwarder_4_done | done_mask) && forwarder_8_done;
-    assign resolvers_done = &(weight_resolver_done | done_mask);
-    assign accelerator_done = all_clusters_done & all_forwarders_done & main_fifo_empty_in & main_fifo_empty_out & resolvers_done;
+    // ================== Pipelined Done Aggregation ==================
+    // 2-stage pipeline to break the critical timing path across the die.
+    // Stage 1: Register one combined done bit per cluster-group block (placed near each block).
+    // Stage 2: AND the 8 block registers + forwarder-8 + FIFO empties into the final signal.
+    // Adds 2 clock cycles of latency to time-step transitions (functionally safe).
+    reg [7:0] block_done_r;          // Stage 1: per-block combined done
+    reg       forwarder_8_done_r;    // Stage 1: forwarder-8 done
+    reg       main_fifo_empty_in_r;  // Stage 1: main FIFO in empty
+    reg       main_fifo_empty_out_r; // Stage 1: main FIFO out empty
+    reg       accelerator_done_reg;  // Stage 2: final pipelined done
+
+    always @(posedge clk) begin
+        if (rst) begin
+            block_done_r          <= 8'b0;
+            forwarder_8_done_r    <= 1'b0;
+            main_fifo_empty_in_r  <= 1'b0;
+            main_fifo_empty_out_r <= 1'b0;
+            accelerator_done_reg  <= 1'b0;
+        end else begin
+            // STAGE 1: Aggregate done signals locally for each block of 4 clusters
+            block_done_r[0] <= (cluster_4_done[0] & forwarder_4_done[0] & weight_resolver_done[0]) | done_mask[0];
+            block_done_r[1] <= (cluster_4_done[1] & forwarder_4_done[1] & weight_resolver_done[1]) | done_mask[1];
+            block_done_r[2] <= (cluster_4_done[2] & forwarder_4_done[2] & weight_resolver_done[2]) | done_mask[2];
+            block_done_r[3] <= (cluster_4_done[3] & forwarder_4_done[3] & weight_resolver_done[3]) | done_mask[3];
+            block_done_r[4] <= (cluster_4_done[4] & forwarder_4_done[4] & weight_resolver_done[4]) | done_mask[4];
+            block_done_r[5] <= (cluster_4_done[5] & forwarder_4_done[5] & weight_resolver_done[5]) | done_mask[5];
+            block_done_r[6] <= (cluster_4_done[6] & forwarder_4_done[6] & weight_resolver_done[6]) | done_mask[6];
+            block_done_r[7] <= (cluster_4_done[7] & forwarder_4_done[7] & weight_resolver_done[7]) | done_mask[7];
+            forwarder_8_done_r    <= forwarder_8_done;
+            main_fifo_empty_in_r  <= main_fifo_empty_in;
+            main_fifo_empty_out_r <= main_fifo_empty_out;
+
+            // STAGE 2: Final global aggregation
+            // main_fifo_empty_out_r is included so done=1 only asserts
+            // once all output spikes have been read from the FIFO.
+            // This prevents unread spikes from one inference from being
+            // misattributed to the next sample.  The host (CPU) drains
+            // the FIFO by polling; the standalone TB uses its passive
+            // FIFO monitor.  IDLE drain is kept disabled (1'b0) so the
+            // controller never silently discards output spikes.
+            accelerator_done_reg <= (&block_done_r) & forwarder_8_done_r & main_fifo_empty_in_r & main_fifo_empty_out_r;
+        end
+    end
+
+    assign accelerator_done = accelerator_done_reg;
 
     // ================== Main Spike In FIFO ================
     fifo #(
@@ -3335,7 +2710,7 @@ module neuron_accelerator #(
             wire [3:0] cluster_done;
 
             // signal gen
-            assign cluster_4_done[i] = &cluster_done;
+            assign cluster_4_done[i]                     = &cluster_done;
 
             // Lower Router
             init_router #(
@@ -3356,6 +2731,7 @@ module neuron_accelerator #(
                 .load_data_top_out(load_data_lower_in[i]),
                 .ready_data_top_out(ready_data_lower_in[i]),
                 .data_top_out(data_lower_in[i*flit_size +: flit_size]),
+                .data_out_done(),
 
                 // Lower side
                 .load_data_lower_in(load_data_cluster_out),
@@ -3443,7 +2819,7 @@ module neuron_accelerator #(
 
             for (j = 0; j < 4; j = j + 1) begin : gen_neuron_cluster
                 // Cluster ID
-                localparam [7:0] cluster_id_bin = i*4 + j; 
+                localparam [7:0] cluster_id_bin = i*4 + j;
             
                 // Instantiate neuron cluster
                 neuron_cluster #(
@@ -3476,7 +2852,7 @@ module neuron_accelerator #(
                     .weights_in(resolver_weight_out[j*32*neurons_per_cluster +: 32*neurons_per_cluster]),
                     .load_weight_in(resolver_load_weight_out[j]),
                     .address_buffer_count(
-                        resolver_buffer_count[j*($clog2(forwarder_4_fifo_depth)) +: ($clog2(forwarder_4_fifo_depth))]
+                        resolver_buffer_count[j*($clog2(forwarder_4_fifo_depth)+1) +: ($clog2(forwarder_4_fifo_depth))]
                     ),
 
                     // cluster done
@@ -3485,155 +2861,180 @@ module neuron_accelerator #(
             end
         end
     endgenerate
+
+    // Tie unused ready_data_lower_out bits high (for cluster_group_count < 8)
+    genvar k;
+    generate
+        for (k = cluster_group_count; k < 8; k = k + 1) begin : tie_unused_ready
+            assign ready_data_lower_out[k] = 1'b1;
+        end
+    endgenerate
 endmodule
 `timescale 1ns/100ps
 
-// Initialization Write
-// Opcode: 0001
-// data1: <OpCode 4bit><Valid Flit Count 4 bit><Flit 8bit><Flit 8bit><Flit 8bit>...
-// data2: <Flit 8bit><Flit 8bit><Flit 8bit>...
-
-// Initilization Read
-// Stream Init
-// Opcode: 0011
-// data1: <OpCode 4bit><Valid Flit Count 4 bit><Flit 8bit><Flit 8bit><Flit 8bit>...
-// data2: <Flit 8bit><Flit 8bit><Flit 8bit>...
-// Stream Read
-// Any
-
-// Spike Write and Read
-// Opcode: 0010
-// data1: <OpCode 4bit><Valid Flit Count 4 bit><Flit 11bit><Flit 11bit><Flit 11bit>...
-// data2: <Flit 11bit><Flit 11bit><Flit 11bit>...<End of Spike input bit, 1 if end else 0>
-// data_out_reg: <Flit 11bit><Flit 11bit><Flit 11bit>...<Valid Flit Count 3 bit><End of spike output bit, 1 if end else 0>
+// =============================================================================
+// Accelerator Controller
+// =============================================================================
+// Bridges RoCC commands to the neuron_accelerator's init and spike interfaces.
+//
+// Command format (128-bit = {data1, data2}):
+//   data1[63:60]  OpCode   (0x1=Init Write, 0x3=Init Read, 0x2=Spike)
+//   data1[59:56]  Valid flit count
+//   Remaining     Packed flits (8-bit init or 11-bit spike)
+//
+// Spike response format (data_out, 64 bits):
+//   [63:53] Spike 0  [52:42] Spike 1  [41:31] Spike 2
+//   [30:20] Spike 3  [19:9]  Spike 4  [3:1]   Count    [0] spike_done
+//
+// Control bits in spike command (data2):
+//   bit 0 = end_of_spikes  (last instruction for this timestep)
+//   bit 1 = end_of_input   (last timestep for this sample)
+//
+// Timestep / reset sequencing:
+//   Normal timestep:  TIMESTEP_CHECK (time_step pulse) -> IDLE
+//   End of sample:    TIMESTEP_CHECK (time_step pulse) -> RST_POTENTIAL -> IDLE
+// =============================================================================
 
 module accelerator_controller #(
     parameter DATA_WIDTH = 64,
-    parameter FLIT_SIZE = 8,
+    parameter FLIT_SIZE  = 8,
     parameter SPIKE_SIZE = 11,
-    parameter FUNCT = 7
-)
-(
-    input wire clk,
-    input wire rst,
+    parameter FUNCT      = 7
+)(
+    input  wire clk,
+    input  wire rst,
 
-    output reg network_mode,  // Network mode (0: spike, 1: general)
-    output reg time_step,  // Time step signal for the network
-    output reg rst_potential,
+    // Neuron accelerator control
+    output reg  network_mode,   // 0 = spike, 1 = init
+    output reg  time_step,
+    output reg  rst_potential,
 
-    input wire fire,
-    output reg ready,
+    // RoCC handshake
+    input  wire       fire,
+    output reg        ready,
+    input  wire [6:0] funct,
 
-    input [6:0] funct,
+    // RoCC data
+    input  wire [DATA_WIDTH-1:0] data1,
+    input  wire [DATA_WIDTH-1:0] data2,
+    output wire [DATA_WIDTH-1:0] data_out,
 
-    input wire [DATA_WIDTH-1:0]data1,
-    input wire [DATA_WIDTH-1:0]data2,
-    output wire [DATA_WIDTH-1:0]data_out,
+    // Spike input FIFO interface
+    output reg  [SPIKE_SIZE-1:0] main_fifo_din_in,
+    output reg                   main_fifo_wr_en_in,
+    input  wire                  main_fifo_full_in,
 
-    // Spike NoC
-    output reg [SPIKE_SIZE-1:0] main_fifo_din_in,  // Spike input from the network
-    output reg main_fifo_wr_en_in,  // Write enable for the main FIFO
-    input wire main_fifo_full_in,  // Main FIFO full signal
+    // Spike output FIFO interface
+    output reg                   main_fifo_rd_en_out,
+    input  wire                  main_fifo_empty_out,
+    input  wire [SPIKE_SIZE-1:0] main_fifo_dout_out,
+    input  wire                  spike_done,
 
-    output reg main_fifo_rd_en_out,  // Read enable for the main FIFO
-    input wire main_fifo_empty_out,  // Main FIFO empty signal
-    input wire [SPIKE_SIZE-1:0] main_fifo_dout_out,  // Spike output to the network
-    input wire spike_done,
+    // Init NoC interface
+    output reg  [FLIT_SIZE-1:0]  init_data_send,
+    output reg                   init_load_data_send,
+    input  wire                  init_ready_data_send,
 
-    // Initialization NoC
-    output reg init_load_data_send,
-    output reg [FLIT_SIZE-1:0] init_data_send,
-    input wire init_ready_data_send,
+    input  wire [FLIT_SIZE-1:0]  int_data_receive,
+    input  wire                  init_load_data_receive,
+    output reg                   init_ready_data_receive,
 
-    input wire [FLIT_SIZE-1:0] int_data_receive,
-    input wire init_load_data_receive,
-    output reg init_ready_data_receive,
-    
-    input wire init_receive_done
+    input  wire                  init_receive_done
 );
 
-    // Opcodes for initialization and spike operations
-    localparam INIT_WRITE_OPCODE = 4'h1;
-    localparam INIT_READ_OPCODE = 4'h3;
+    // =========================================================================
+    // Parameters
+    // =========================================================================
+    localparam INIT_WRITE_OPCODE      = 4'h1;
+    localparam INIT_READ_OPCODE       = 4'h3;
     localparam SPIKE_WRITE_READ_OPCODE = 4'h2;
 
-    // State machine
-    localparam IDLE = 3'b000;
-    localparam DECODE = 3'b011;
-    localparam MESSAGE_INIT_TX = 3'b001;
-    localparam MESSAGE_INIT_RX = 3'b010;
-    localparam MESSAGE_SPIKE_TX_RX = 3'b100;
-    localparam TIMESTEP_CHECK = 3'b101;
-    localparam RST_POTENTIAL = 3'b110; 
+    // Main states
+    localparam IDLE               = 3'd0;
+    localparam DECODE             = 3'd3;
+    localparam MESSAGE_INIT_TX    = 3'd1;
+    localparam MESSAGE_INIT_RX    = 3'd2;
+    localparam MESSAGE_SPIKE_TX_RX = 3'd4;
+    localparam TIMESTEP_CHECK     = 3'd5;
+    localparam RST_POTENTIAL      = 3'd6;
 
-    localparam MESSAGE_INIT_TX_SEND = 3'b000;
-    localparam MESSAGE_INIT_TX_SEND_CHECK = 3'b001;
+    // Init TX sub-states
+    localparam INIT_TX_SEND       = 3'd0;
+    localparam INIT_TX_SEND_CHECK = 3'd1;
 
-    localparam MESSAGE_INIT_RX_SEND = 3'b000;
-    localparam MESSAGE_INIT_RX_SEND_CHECK = 3'b001;
-    localparam MESSAGE_INIT_RX_READ = 3'b010;
-    localparam MESSAGE_INIT_RX_READ_CHECK = 3'b011;
-    
-    localparam OUTPUT_REG_SPIKE_COUNT = DATA_WIDTH / SPIKE_SIZE; // Number of spikes that can be sent in one go
-    localparam BITS_PER_COUNTS = $clog2((DATA_WIDTH*2) / 8); // Calculate bits needed for flit count
-    localparam FLITS_IN_DATA_WIDTH = DATA_WIDTH / FLIT_SIZE; // Number of flits in a data width
+    // Init RX sub-states
+    localparam INIT_RX_SEND       = 3'd0;
+    localparam INIT_RX_SEND_CHECK = 3'd1;
+    localparam INIT_RX_READ       = 3'd2;
+    localparam INIT_RX_READ_CHECK = 3'd3;
 
-    reg [DATA_WIDTH*2-1:0] data_buffer;
-    reg [DATA_WIDTH-1:0] data_out_reg;
-    reg [DATA_WIDTH-1:0] data_out_spike_reg;
-    reg [2:0] state;
-    reg [2:0] sub_state;  // Changed to 3 bits to match the sub-statrouter_packet_donee parameters
-    reg [2:0] next_state;
-    reg [2:0] next_sub_state;  // Changed to 3 bits to match the sub-state parameters
+    localparam OUTPUT_SPIKE_SLOTS  = DATA_WIDTH / SPIKE_SIZE;  // 5 spikes per response
+    localparam BITS_PER_COUNTS     = $clog2((DATA_WIDTH*2) / 8);
+    localparam FLITS_IN_DATA_WIDTH = DATA_WIDTH / FLIT_SIZE;
+
+    // =========================================================================
+    // Registers
+    // =========================================================================
+    reg [2:0] state, next_state;
+    reg [2:0] sub_state, next_sub_state;
+
+    reg [DATA_WIDTH*2-1:0]  data_buffer;
+    reg [DATA_WIDTH-1:0]    data_out_reg;
+    reg [DATA_WIDTH-1:0]    data_out_spike_reg;
 
     reg [BITS_PER_COUNTS-1:0] valid_flit_count;
     reg [BITS_PER_COUNTS-1:0] flit_count;
     reg [BITS_PER_COUNTS-1:0] actual_data_out_count;
-    reg [BITS_PER_COUNTS-1:0] spike_input_count; // Count of spikes sent out
+    reg [BITS_PER_COUNTS-1:0] spike_input_count;
 
-    wire enable = (funct == FUNCT) ? 1'b1 : 1'b0; // Enable signal based on the function code
-    reg init_spike_select; // 0 for init, 1 for spike
-    reg write_read_select; // 0 write, 1 read
+    wire enable = (funct == FUNCT);
+    reg  init_spike_select;   // 0 = init path, 1 = spike path
+    reg  write_read_select;   // 0 = write, 1 = read
 
-    reg send_done;
-    reg recieve_done;
-    reg data_done;
-    reg read_done;
-    reg end_of_spikes;
-    reg end_of_input;
-    reg spike_output_full;
-    reg spike_input_packet_done;
-    reg init_packet_done_reg;
-    reg wait_for_data;
+    reg  send_done;
+    reg  recieve_done;
+    reg  data_done;
+    reg  read_done;
+    reg  end_of_spikes;
+    reg  end_of_input;
+    reg  spike_output_full;
+    reg  spike_input_packet_done;
+    reg  init_packet_done_reg;
+    reg  wait_for_data;
 
-    reg [10:0] temp;
-    
-    // Wire to hold the selected 8-bit data based on flit_count
-    reg [FLIT_SIZE-1:0] selected_init_data;
+    // =========================================================================
+    // Data output mux
+    // =========================================================================
+    assign data_out = init_spike_select
+        ? {data_out_spike_reg[63:1], spike_done}
+        : data_out_reg;
+
+    // =========================================================================
+    // Flit selection (combinational)
+    // =========================================================================
+    reg [FLIT_SIZE-1:0]  selected_init_data;
     reg [SPIKE_SIZE-1:0] selected_spike_data;
 
-    assign data_out = (init_spike_select) ? {data_out_spike_reg[63:1], spike_done} : data_out_reg;
-
-    // Function to select the appropriate 8-bit slice from data_buffer
     always @(*) begin
+        selected_init_data  = 8'h00;
+        selected_spike_data = 11'b0;
+
         if (init_spike_select) begin
-            // Spike NoC
             case (spike_input_count)
-                4'd0: selected_spike_data = data_buffer[119:109];
-                4'd1: selected_spike_data = data_buffer[108:98];
-                4'd2: selected_spike_data = data_buffer[97:87];
-                4'd3: selected_spike_data = data_buffer[86:76];
-                4'd4: selected_spike_data = data_buffer[75:65];
-                4'd5: selected_spike_data = data_buffer[64:54];
-                4'd6: selected_spike_data = data_buffer[53:43];
-                4'd7: selected_spike_data = data_buffer[42:32];
-                4'd8: selected_spike_data = data_buffer[31:21];
-                4'd9: selected_spike_data = data_buffer[20:10];
+                4'd0:  selected_spike_data = data_buffer[119:109];
+                4'd1:  selected_spike_data = data_buffer[108:98];
+                4'd2:  selected_spike_data = data_buffer[97:87];
+                4'd3:  selected_spike_data = data_buffer[86:76];
+                4'd4:  selected_spike_data = data_buffer[75:65];
+                4'd5:  selected_spike_data = data_buffer[64:54];
+                4'd6:  selected_spike_data = data_buffer[53:43];
+                4'd7:  selected_spike_data = data_buffer[42:32];
+                4'd8:  selected_spike_data = data_buffer[31:21];
+                4'd9:  selected_spike_data = data_buffer[20:10];
                 4'd10: selected_spike_data = data_buffer[9:0];
                 default: selected_spike_data = 11'b0;
             endcase
         end else begin
-            // Init NoC
             case (flit_count)
                 4'd0:  selected_init_data = data_buffer[119:112];
                 4'd1:  selected_init_data = data_buffer[111:104];
@@ -3653,314 +3054,285 @@ module accelerator_controller #(
                 default: selected_init_data = 8'h00;
             endcase
         end
-        
     end
 
+    // =========================================================================
+    // Next-state logic (combinational)
+    // =========================================================================
     always @(*) begin
-        next_state = state;
+        next_state     = state;
         next_sub_state = sub_state;
-        ready = 1'b0;
+        ready          = 1'b0;
 
         if (rst) begin
-            next_state = IDLE;
-            next_sub_state = MESSAGE_INIT_TX_SEND;
+            next_state     = IDLE;
+            next_sub_state = INIT_TX_SEND;
         end else begin
             case (state)
-                IDLE: begin
-                    if (fire) begin
-                        next_state = DECODE;
-                    end else begin
-                        next_state = IDLE;
-                    end
 
-                    next_sub_state = MESSAGE_INIT_TX_SEND;
+                IDLE: begin
+                    next_state     = fire ? DECODE : IDLE;
+                    next_sub_state = INIT_TX_SEND;
                 end
 
                 DECODE: begin
                     if (enable) begin
                         if (init_spike_select) begin
-                            next_state = MESSAGE_SPIKE_TX_RX;   
+                            next_state = MESSAGE_SPIKE_TX_RX;
+                        end else if (write_read_select) begin
+                            next_state     = MESSAGE_INIT_RX;
+                            next_sub_state = INIT_RX_SEND;
                         end else begin
-                            if (write_read_select) begin
-                                next_state = MESSAGE_INIT_RX;
-                                next_sub_state = MESSAGE_INIT_RX_SEND;
-                            end else begin
-                                next_state = MESSAGE_INIT_TX;
-                                next_sub_state = MESSAGE_INIT_TX_SEND;
-                            end
+                            next_state     = MESSAGE_INIT_TX;
+                            next_sub_state = INIT_TX_SEND;
                         end
                     end else begin
-                        next_state = IDLE; // Stay in IDLE state if not enabled
+                        next_state = IDLE;
                     end
                 end
 
+                // ----- Init Write -----
                 MESSAGE_INIT_TX: begin
-                    case(sub_state)
-
-                        MESSAGE_INIT_TX_SEND: begin
-                            if (send_done) begin
-                                next_sub_state = MESSAGE_INIT_TX_SEND_CHECK;
-                            end else begin
-                                next_sub_state = MESSAGE_INIT_TX_SEND;
-                            end
+                    case (sub_state)
+                        INIT_TX_SEND: begin
+                            next_sub_state = send_done ? INIT_TX_SEND_CHECK : INIT_TX_SEND;
                         end
-
-                        MESSAGE_INIT_TX_SEND_CHECK: begin
-                            if(data_done) begin
-                                ready = 1'b1; // Set ready signal to indicate completion
-                                next_state = IDLE;
-                            end else begin
-                                next_sub_state = MESSAGE_INIT_TX_SEND;
-                            end
-                        end
-
-                        default: begin
-                            next_state = IDLE;
-                        end
-                    endcase
-                end
-
-                MESSAGE_INIT_RX: begin
-                    case(sub_state)
-
-                        MESSAGE_INIT_RX_SEND: begin
-                            if (send_done) begin
-                                next_sub_state = MESSAGE_INIT_RX_SEND_CHECK;
-                            end else begin
-                                next_sub_state = MESSAGE_INIT_RX_SEND;
-                            end
-                        end
-
-                        MESSAGE_INIT_RX_SEND_CHECK: begin
+                        INIT_TX_SEND_CHECK: begin
                             if (data_done) begin
-                                ready = 1'b1; // Set ready signal to indicate readiness for reading
-                                next_sub_state = MESSAGE_INIT_RX_READ;
+                                ready      = 1'b1;
+                                next_state = IDLE;
                             end else begin
-                                next_sub_state = MESSAGE_INIT_RX_SEND;
+                                next_sub_state = INIT_TX_SEND;
                             end
                         end
-
-                        MESSAGE_INIT_RX_READ: begin 
-                            ready = 1'b0; // Reset ready signal during read operation
-                            if (recieve_done) begin
-                                next_sub_state = MESSAGE_INIT_RX_READ_CHECK;
-                            end else begin
-                                next_sub_state = MESSAGE_INIT_RX_READ;
-                            end
-                        end
-
-                        MESSAGE_INIT_RX_READ_CHECK: begin
-                            if (data_done) begin 
-                                if (init_packet_done_reg) begin
-                                    ready = 1'b1; // Set ready signal to indicate completion
-                                    next_state = IDLE;
-                                end else begin
-                                    ready = 1'b1; // Set ready signal to indicate completion
-                                    next_sub_state = MESSAGE_INIT_RX_READ;
-                                end
-                            end else begin 
-                                if (read_done) begin 
-                                    next_sub_state = MESSAGE_INIT_RX_READ_CHECK;
-                                end else begin 
-                                    next_sub_state = MESSAGE_INIT_RX_READ;
-                                end
-                            end
-                        end
-
-                        default: begin
-                            next_state = IDLE;
-                        end
-
+                        default: next_state = IDLE;
                     endcase
                 end
 
-                MESSAGE_SPIKE_TX_RX: begin
-                    if (spike_input_packet_done) begin
-                        if (end_of_spikes) begin 
-                            // Only zero-flit poll commands are allowed to retire a timestep.
-                            // Real spike input packets can observe a stale spike_done=1
-                            // before the just-injected packet has propagated into the network.
-                            if ((valid_flit_count == 0) && spike_done) begin 
-                                if (wait_for_data == 1'b0) begin  
-                                    if (end_of_input) begin 
-                                        next_state = RST_POTENTIAL; 
-                                    end else begin 
-                                        next_state = TIMESTEP_CHECK; 
-                                    end
-                                end else begin 
-                                    next_state = MESSAGE_SPIKE_TX_RX;
-                                end
+                // ----- Init Read -----
+                MESSAGE_INIT_RX: begin
+                    case (sub_state)
+                        INIT_RX_SEND: begin
+                            next_sub_state = send_done ? INIT_RX_SEND_CHECK : INIT_RX_SEND;
+                        end
+                        INIT_RX_SEND_CHECK: begin
+                            if (data_done) begin
+                                ready          = 1'b1;
+                                next_sub_state = INIT_RX_READ;
                             end else begin
-                                if (wait_for_data == 1'b0) begin 
-                                    if (main_fifo_empty_out == 1'b0) begin
-                                        if (spike_output_full) begin
-                                            next_state = IDLE;
-                                            ready = 1'b1;  
-                                        end else begin
-                                            next_state = MESSAGE_SPIKE_TX_RX;
-                                        end
-                                    end else begin
-                                        next_state = IDLE;
-                                        ready = 1'b1; 
-                                    end   
-                                end else begin 
-                                    next_state = MESSAGE_SPIKE_TX_RX;
-                                end
+                                next_sub_state = INIT_RX_SEND;
                             end
-                        end else begin 
-                            if (wait_for_data) begin 
-                                next_state = MESSAGE_SPIKE_TX_RX;
+                        end
+                        INIT_RX_READ: begin
+                            ready = 1'b0;
+                            next_sub_state = recieve_done ? INIT_RX_READ_CHECK : INIT_RX_READ;
+                        end
+                        INIT_RX_READ_CHECK: begin
+                            if (data_done) begin
+                                ready = 1'b1;
+                                if (init_packet_done_reg)
+                                    next_state = IDLE;
+                                else
+                                    next_sub_state = INIT_RX_READ;
+                            end else if (read_done) begin
+                                next_sub_state = INIT_RX_READ_CHECK;
                             end else begin
-                                next_state = IDLE;
-                                ready = 1'b1; 
+                                next_sub_state = INIT_RX_READ;
+                            end
+                        end
+                        default: next_state = IDLE;
+                    endcase
+                end
+
+                // ----- Spike TX/RX -----
+                MESSAGE_SPIKE_TX_RX: begin
+                    if (!spike_input_packet_done) begin
+                        next_state = MESSAGE_SPIKE_TX_RX;
+                    end else if (end_of_spikes) begin
+                        // Zero-flit poll with spike_done -> advance timestep
+                        if ((valid_flit_count == 0) && spike_done) begin
+                            if (!wait_for_data)
+                                next_state = TIMESTEP_CHECK;
+                            else
+                                next_state = MESSAGE_SPIKE_TX_RX;
+                        end else begin
+                            // Read remaining output spikes, then return
+                            if (!wait_for_data) begin
+                                if (!main_fifo_empty_out && !spike_output_full)
+                                    next_state = MESSAGE_SPIKE_TX_RX;
+                                else begin
+                                    next_state = IDLE;
+                                    ready      = 1'b1;
+                                end
+                            end else begin
+                                next_state = MESSAGE_SPIKE_TX_RX;
                             end
                         end
                     end else begin
-                        next_state = MESSAGE_SPIKE_TX_RX;
+                        // Non-end-of-spikes: return after output drain
+                        if (wait_for_data)
+                            next_state = MESSAGE_SPIKE_TX_RX;
+                        else begin
+                            next_state = IDLE;
+                            ready      = 1'b1;
+                        end
+                    end
+                end
+
+                // ----- Timestep / Reset -----
+                TIMESTEP_CHECK: begin
+                    if (end_of_input) begin
+                        // Last timestep of sample: chain to reset
+                        next_state = RST_POTENTIAL;
+                    end else begin
+                        ready      = 1'b1;
+                        next_state = IDLE;
                     end
                 end
 
                 RST_POTENTIAL: begin
-                    next_state = TIMESTEP_CHECK; // Transition back to IDLE state after reset
-                end
-
-                TIMESTEP_CHECK: begin 
-                    ready = 1'b1;
+                    ready      = 1'b1;
                     next_state = IDLE;
                 end
 
-                default: begin
-                    next_state = IDLE;
-                end
+                default: next_state = IDLE;
 
             endcase
         end
     end
 
+    // =========================================================================
+    // Main registered logic
+    // =========================================================================
     always @(posedge clk or posedge rst) begin
         if (rst) begin
-            state <= IDLE;
-            sub_state <= MESSAGE_INIT_TX_SEND;
-            network_mode <= 1'b0; // Default to Spike NoC mode
+            state              <= IDLE;
+            sub_state          <= INIT_TX_SEND;
+            network_mode       <= 1'b0;
             init_packet_done_reg <= 1'b0;
         end else begin
-            state <= next_state;
+            state     <= next_state;
             sub_state <= next_sub_state;
 
-            if (next_state == IDLE) begin
+            // Track init completion across RX sub-states
+            if (next_state == IDLE)
                 init_packet_done_reg <= 1'b0;
-            end else if (init_receive_done) begin
+            else if (init_receive_done)
                 init_packet_done_reg <= 1'b1;
-            end
-        
+
             case (next_state)
+
+                // ---------------------------------------------------------
+                // IDLE: reset all control signals
+                // ---------------------------------------------------------
                 IDLE: begin
-                    // Stay in IDLE state
-                    data_buffer <= 128'b0;
-                    valid_flit_count <= 4'b0;
-                    init_spike_select <= 1'b0;
-                    send_done <= 1'b0;
-                    data_done <= 1'b0;
-                    init_load_data_send <= 1'b0;
+                    data_buffer          <= 128'b0;
+                    valid_flit_count     <= 4'b0;
+                    init_spike_select    <= 1'b0;
+                    send_done            <= 1'b0;
+                    data_done            <= 1'b0;
+                    init_load_data_send  <= 1'b0;
                     init_ready_data_receive <= 1'b0;
-                    data_out_reg <= 64'b0;
-                    data_out_spike_reg <= 64'b0;
-                    flit_count <= 4'b0;
+                    data_out_reg         <= 64'b0;
+                    data_out_spike_reg   <= 64'b0;
+                    flit_count           <= 4'b0;
                     actual_data_out_count <= 4'b0;
-                    init_data_send <= 8'b0; 
-                    main_fifo_rd_en_out <= 1'b0;
-                    write_read_select <= 1'b0; 
-                    recieve_done <= 1'b0;
-                    read_done <= 1'b0;
-                    time_step <= 1'b0; // Reset time step signal
-                    rst_potential <= 1'b0; // Reset potential signal
-                    spike_output_full <= 1'b0;
-                    wait_for_data <= 1'b0;
+                    init_data_send       <= 8'b0;
+                    write_read_select    <= 1'b0;
+                    recieve_done         <= 1'b0;
+                    read_done            <= 1'b0;
+                    time_step            <= 1'b0;
+                    rst_potential        <= 1'b0;
+                    spike_output_full    <= 1'b0;
+                    wait_for_data        <= 1'b0;
+
+                    // Do not drain output FIFO during IDLE — spikes must
+                    // remain available for the host to read via RoCC
+                    // responses during the next MESSAGE_SPIKE_TX_RX.
+                    main_fifo_rd_en_out  <= 1'b0;
                 end
 
+                // ---------------------------------------------------------
+                // DECODE: latch command data, select path
+                // ---------------------------------------------------------
                 DECODE: begin
-                    // Decode the incoming data
-                    data_buffer <= {data1, data2};
-                    valid_flit_count <= data1[59:56];  // Extract valid_flit_count from data1
+                    data_buffer      <= {data1, data2};
+                    valid_flit_count <= data1[59:56];
 
                     case (data1[63:60])
                         INIT_WRITE_OPCODE: begin
-                            // Initialization write operation
                             init_spike_select <= 1'b0;
-                            write_read_select <= 1'b0; // Write operation
-                            network_mode <= 1'b1; // Set to Init NoC mode
-                            
+                            write_read_select <= 1'b0;
+                            network_mode      <= 1'b1;
                         end
-
                         INIT_READ_OPCODE: begin
-                            // Init              ialization read operation
                             init_spike_select <= 1'b0;
-                            write_read_select <= 1'b1; // Read operation
-                            network_mode <= 1'b1; // Set to Init NoC mode
+                            write_read_select <= 1'b1;
+                            network_mode      <= 1'b1;
                         end
-
                         SPIKE_WRITE_READ_OPCODE: begin
-                            // Spike write/read operation
                             init_spike_select <= 1'b1;
-                            network_mode <= 1'b0; // Set to Spike NoC mode
+                            network_mode      <= 1'b0;
                         end
                     endcase
                 end
 
+                // ---------------------------------------------------------
+                // Init Write TX
+                // ---------------------------------------------------------
                 MESSAGE_INIT_TX: begin
-                    case (next_sub_state) 
-                        MESSAGE_INIT_TX_SEND: begin 
+                    case (next_sub_state)
+                        INIT_TX_SEND: begin
                             if (init_ready_data_send) begin
                                 init_load_data_send <= 1'b1;
-                                init_data_send <= selected_init_data;
-                                flit_count <= flit_count + 1'b1;
-                                send_done <= 1'b1;
+                                init_data_send      <= selected_init_data;
+                                flit_count          <= flit_count + 1'b1;
+                                send_done           <= 1'b1;
                             end else begin
                                 init_load_data_send <= 1'b0;
-                                send_done <= 1'b0;
+                                send_done           <= 1'b0;
                             end
                         end
-
-                        MESSAGE_INIT_TX_SEND_CHECK: begin
+                        INIT_TX_SEND_CHECK: begin
                             init_load_data_send <= 1'b0;
-                            if (flit_count >= valid_flit_count) begin
+                            if (flit_count >= valid_flit_count)
                                 data_done <= 1'b1;
-                            end else begin
+                            else
                                 send_done <= 1'b0;
-                            end
                         end
                     endcase
                 end
-                
+
+                // ---------------------------------------------------------
+                // Init Read RX
+                // ---------------------------------------------------------
                 MESSAGE_INIT_RX: begin
                     case (next_sub_state)
-                        MESSAGE_INIT_RX_SEND: begin
+                        INIT_RX_SEND: begin
                             if (init_ready_data_send) begin
                                 init_load_data_send <= 1'b1;
-                                init_data_send <= selected_init_data;
-                                flit_count <= flit_count + 1'b1;
-                                send_done <= 1'b1;
+                                init_data_send      <= selected_init_data;
+                                flit_count          <= flit_count + 1'b1;
+                                send_done           <= 1'b1;
                             end else begin
                                 init_load_data_send <= 1'b0;
-                                send_done <= 1'b0;
+                                send_done           <= 1'b0;
                             end
                         end
-
-                        MESSAGE_INIT_RX_SEND_CHECK: begin
+                        INIT_RX_SEND_CHECK: begin
                             init_load_data_send <= 1'b0;
                             if (flit_count >= valid_flit_count) begin
-                                data_done <= 1'b1;
+                                data_done              <= 1'b1;
                                 init_ready_data_receive <= 1'b1;
-                                flit_count <= 4'b0;
-                                valid_flit_count <= FLITS_IN_DATA_WIDTH;
-                                recieve_done <= 1'b0;
+                                flit_count             <= 4'b0;
+                                valid_flit_count       <= FLITS_IN_DATA_WIDTH;
+                                recieve_done           <= 1'b0;
                             end else begin
                                 send_done <= 1'b0;
                             end
                         end
-
-                        MESSAGE_INIT_RX_READ: begin
-                            if (init_load_data_receive) begin 
+                        INIT_RX_READ: begin
+                            if (init_load_data_receive) begin
                                 case (flit_count)
                                     3'd0: data_out_reg[63:56] <= int_data_receive;
                                     3'd1: data_out_reg[55:48] <= int_data_receive;
@@ -3971,152 +3343,141 @@ module accelerator_controller #(
                                     3'd6: data_out_reg[15:8]  <= int_data_receive;
                                     3'd7: data_out_reg[7:0]   <= int_data_receive;
                                 endcase
-
-                                flit_count <= flit_count + 1'b1;
+                                flit_count             <= flit_count + 1'b1;
                                 init_ready_data_receive <= 1'b0;
-                                recieve_done <= 1'b1;
-                            end 
+                                recieve_done           <= 1'b1;
+                            end
                             read_done <= 1'b0;
                             data_done <= 1'b0;
                         end
-
-                        MESSAGE_INIT_RX_READ_CHECK: begin
+                        INIT_RX_READ_CHECK: begin
                             recieve_done <= 1'b0;
                             if (init_packet_done_reg) begin
-                                if (fire) begin 
-                                    data_done <= 1'b1;
+                                if (fire) begin
+                                    data_done              <= 1'b1;
                                     init_ready_data_receive <= 1'b1;
-                                    flit_count <= 4'b0;
+                                    flit_count             <= 4'b0;
                                 end
                             end else begin
                                 if (flit_count >= valid_flit_count) begin
-                                    if (fire) begin 
-                                        data_done <= 1'b1;
+                                    if (fire) begin
+                                        data_done              <= 1'b1;
                                         init_ready_data_receive <= 1'b1;
-                                        flit_count <= 4'b0;
+                                        flit_count             <= 4'b0;
                                     end
                                     read_done <= 1'b1;
                                 end else begin
                                     init_ready_data_receive <= 1'b1;
-                                end 
+                                end
                             end
                         end
-
                     endcase
                 end
 
-                
+                // ---------------------------------------------------------
+                // Spike TX/RX: inject input spikes + read output spikes
+                // ---------------------------------------------------------
                 MESSAGE_SPIKE_TX_RX: begin
-
-                    if (flit_count < OUTPUT_REG_SPIKE_COUNT) begin 
-                        if (main_fifo_empty_out == 1'b0) begin
-                            if (flit_count != OUTPUT_REG_SPIKE_COUNT -1)
-                                main_fifo_rd_en_out <= 1'b1;
-                            else
-                                main_fifo_rd_en_out <= 1'b0; 
-                        end else begin
+                    // --- Output spike reading pipeline ---
+                    if (flit_count < OUTPUT_SPIKE_SLOTS) begin
+                        // Initiate reads while we have buffer space
+                        if (!main_fifo_empty_out && flit_count != OUTPUT_SPIKE_SLOTS - 1)
+                            main_fifo_rd_en_out <= 1'b1;
+                        else
                             main_fifo_rd_en_out <= 1'b0;
-                        end
 
-                        if (main_fifo_empty_out == 1'b0 && main_fifo_rd_en_out) begin 
-                            flit_count <= flit_count + 1'b1;
+                        if (!main_fifo_empty_out && main_fifo_rd_en_out) begin
+                            flit_count    <= flit_count + 1'b1;
                             wait_for_data <= 1'b1;
-                        end 
-                        else begin
+                        end else begin
                             wait_for_data <= 1'b0;
                         end
 
-                        if (wait_for_data) begin 
+                        if (wait_for_data) begin
                             case (actual_data_out_count)
                                 4'd0: data_out_spike_reg[63:53] <= main_fifo_dout_out;
                                 4'd1: data_out_spike_reg[52:42] <= main_fifo_dout_out;
                                 4'd2: data_out_spike_reg[41:31] <= main_fifo_dout_out;
                                 4'd3: data_out_spike_reg[30:20] <= main_fifo_dout_out;
-                                4'd4: data_out_spike_reg[19:9] <= main_fifo_dout_out;
+                                4'd4: data_out_spike_reg[19:9]  <= main_fifo_dout_out;
                             endcase
-                            temp <= main_fifo_dout_out; 
-                            actual_data_out_count <= actual_data_out_count + + 1'b1;
-                            data_out_spike_reg[3:1] <= actual_data_out_count + 1'b1;
+                            actual_data_out_count       <= actual_data_out_count + 1'b1;
+                            data_out_spike_reg[3:1]     <= actual_data_out_count + 1'b1;
                         end
                     end else begin
-
-                        if (main_fifo_rd_en_out) begin 
+                        // Buffer full — check for overflow
+                        if (main_fifo_rd_en_out)
                             wait_for_data <= 1'b1;
-                        end 
-                        else begin
+                        else
                             wait_for_data <= 1'b0;
-                        end
 
-                        if (wait_for_data) begin 
+                        if (wait_for_data) begin
                             case (actual_data_out_count)
                                 4'd0: data_out_spike_reg[63:53] <= main_fifo_dout_out;
                                 4'd1: data_out_spike_reg[52:42] <= main_fifo_dout_out;
                                 4'd2: data_out_spike_reg[41:31] <= main_fifo_dout_out;
                                 4'd3: data_out_spike_reg[30:20] <= main_fifo_dout_out;
-                                4'd4: data_out_spike_reg[19:9] <= main_fifo_dout_out;
+                                4'd4: data_out_spike_reg[19:9]  <= main_fifo_dout_out;
                             endcase
-                            temp <= main_fifo_dout_out; 
-                            actual_data_out_count <= actual_data_out_count + + 1'b1;
-                            data_out_spike_reg[3:1] <= actual_data_out_count + 1'b1;
+                            actual_data_out_count       <= actual_data_out_count + 1'b1;
+                            data_out_spike_reg[3:1]     <= actual_data_out_count + 1'b1;
                         end
 
-                        if (actual_data_out_count >= OUTPUT_REG_SPIKE_COUNT - 1) begin
-                            spike_output_full <= 1'b1;
-                        end else begin
-                            spike_output_full <= 1'b0; 
-                        end
+                        spike_output_full <= (actual_data_out_count >= OUTPUT_SPIKE_SLOTS - 1);
                     end
                 end
 
-                RST_POTENTIAL: begin 
+                // ---------------------------------------------------------
+                // Timestep / Reset registered actions
+                // ---------------------------------------------------------
+                RST_POTENTIAL: begin
                     rst_potential <= 1'b1;
                 end
 
                 TIMESTEP_CHECK: begin
-                    rst_potential <= 1'b0; // Reset potential signal
-                    time_step <= 1'b1; // Set time step signal
+                    rst_potential <= 1'b0;
+                    time_step     <= 1'b1;
                 end
-                
+
             endcase
         end
     end
 
-
+    // =========================================================================
+    // Spike input injection + control flags (separate always block)
+    // =========================================================================
     always @(posedge clk) begin
         if (rst) begin
-            end_of_spikes <= 1'b0;
-            end_of_input <= 1'b0;
+            end_of_spikes          <= 1'b0;
+            end_of_input           <= 1'b0;
         end else begin
             case (next_state)
                 IDLE: begin
-                    spike_input_count <= 4'b0;
+                    spike_input_count      <= 4'b0;
                     spike_input_packet_done <= 1'b0;
-                    main_fifo_din_in <= 11'b0;
-                    main_fifo_wr_en_in <= 1'b0;
+                    main_fifo_din_in       <= 11'b0;
+                    main_fifo_wr_en_in     <= 1'b0;
                 end
 
                 MESSAGE_SPIKE_TX_RX: begin
                     if (spike_input_count < valid_flit_count) begin
-                        if (main_fifo_full_in == 1'b0) begin
-                            main_fifo_din_in <= selected_spike_data;
+                        if (!main_fifo_full_in) begin
+                            main_fifo_din_in   <= selected_spike_data;
                             main_fifo_wr_en_in <= 1'b1;
-                            spike_input_count <= spike_input_count + 1'b1;
+                            spike_input_count  <= spike_input_count + 1'b1;
                         end else begin
                             main_fifo_wr_en_in <= 1'b0;
                         end
                     end else begin
-                        end_of_spikes <= data_buffer[0]; 
-
-                        if (end_of_input == 1'b0) begin
+                        end_of_spikes <= data_buffer[0];
+                        if (!end_of_input)
                             end_of_input <= data_buffer[1];
-                        end 
-                        
                         spike_input_packet_done <= 1'b1;
-                        main_fifo_wr_en_in <= 1'b0;
-                    end 
+                        main_fifo_wr_en_in      <= 1'b0;
+                    end
                 end
 
-                RST_POTENTIAL: begin 
+                RST_POTENTIAL: begin
                     end_of_input <= 1'b0;
                 end
 
@@ -4126,6 +3487,7 @@ module accelerator_controller #(
             endcase
         end
     end
+
 endmodule
 
 module CerebraSBlackBox #(
@@ -4318,7 +3680,7 @@ module CerebraSBlackBox #(
     parameter incoming_weight_table_rows = 1024;
     parameter max_weight_table_rows = 2048;
     parameter flit_size = 8;
-    parameter cluster_group_count = 2;
+    parameter cluster_group_count = 8;
 
     wire [PACKET_WIDTH-1:0] main_fifo_din_in;
     wire main_fifo_wr_en_in;

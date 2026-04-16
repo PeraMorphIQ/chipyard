@@ -66,14 +66,21 @@ def build_iris_dataset_blob(csv_path: Path) -> bytes:
 def build_mnist_dataset_blob(csv_path: Path) -> bytes:
     records = []
 
-    with csv_path.open(newline="", encoding="utf-8") as csv_file:
-        reader = csv.reader(csv_file)
-        for row in reader:
-            label = int(row[0])
-            pixels = [int(pixel) for pixel in row[1:1 + MNIST_INPUT_DIM]]
-            if len(pixels) != MNIST_INPUT_DIM:
-                raise ValueError(f"Expected {MNIST_INPUT_DIM} pixels, got {len(pixels)}")
-            records.append(struct.pack(MNIST_RECORD_FORMAT, *pixels, label))
+    # Some one-liner generators accidentally write literal "\\n" between records.
+    # Normalize that format to plain CSV lines so generation remains robust.
+    csv_text = csv_path.read_text(encoding="utf-8")
+    if "\n" not in csv_text and "\\n" in csv_text:
+        csv_text = csv_text.replace("\\n", "\n")
+
+    reader = csv.reader(csv_text.splitlines())
+    for row in reader:
+        if not row:
+            continue
+        label = int(row[0])
+        pixels = [int(pixel) for pixel in row[1:1 + MNIST_INPUT_DIM]]
+        if len(pixels) != MNIST_INPUT_DIM:
+            raise ValueError(f"Expected {MNIST_INPUT_DIM} pixels, got {len(pixels)}")
+        records.append(struct.pack(MNIST_RECORD_FORMAT, *pixels, label))
 
     header = struct.pack(
         MNIST_HEADER_FORMAT,
